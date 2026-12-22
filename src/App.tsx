@@ -1562,26 +1562,6 @@ function parseNumero(texto: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-// Tabelinha rápida: prova de 15 questões valendo 100, nota já de 0 a 10.
-const TABELA_15: ReadonlyArray<readonly [number, string]> = [
-  [15, "10,0"],
-  [14, "9,3"],
-  [13, "8,7"],
-  [12, "8,0"],
-  [11, "7,3"],
-  [10, "6,7"],
-  [9, "6,0"],
-  [8, "5,3"],
-  [7, "4,7"],
-  [6, "4,0"],
-  [5, "3,3"],
-  [4, "2,7"],
-  [3, "2,0"],
-  [2, "1,3"],
-  [1, "0,7"],
-  [0, "0,0"],
-];
-
 function CalculadoraNota() {
   const [total, setTotal] = useState("100");
   const [questoes, setQuestoes] = useState("15");
@@ -1603,6 +1583,10 @@ function CalculadoraNota() {
 
   const valido =
     !erro && totalN !== null && totalN > 0 && questoesN !== null && questoesN > 0;
+  // Base da tabelinha: independe dos acertos (ex.: acertos acima do novo
+  // total de questões não pode fazer a tabelinha sumir).
+  const baseValida =
+    totalN !== null && totalN > 0 && questoesN !== null && questoesN > 0 && Number.isInteger(questoesN);
   const valorPorQuestao = valido ? totalN / questoesN : null;
   const pontos = valorPorQuestao !== null && acertosN !== null && acertos.trim() ? valorPorQuestao * acertosN : null;
   // Nota final já dividida por 10: 76 pontos viram 7,6.
@@ -1614,9 +1598,14 @@ function CalculadoraNota() {
     setAcertos(String(Math.max(0, Math.min(teto, atual + delta))));
   };
 
+  // Tabelinha rápida recalculada da nota total e da quantidade de questões
+  // digitadas: uma linha por acerto possível, nota já dividida por 10.
+  const linhasTabela =
+    baseValida && questoesN !== null && questoesN <= 500
+      ? Array.from({ length: questoesN + 1 }, (_, i) => questoesN - i)
+      : [];
+
   const usarTabela = (n: number) => {
-    setTotal("100");
-    setQuestoes("15");
     setAcertos(String(n));
   };
 
@@ -1711,11 +1700,23 @@ function CalculadoraNota() {
       </div>
 
       <div>
-        <h3 className="font-serif text-lg font-bold">Tabelinha rápida · 15 questões valendo 100</h3>
+        <h3 className="font-serif text-lg font-bold">
+          Tabelinha rápida
+          {baseValida && totalN !== null && questoesN !== null
+            ? ` · ${questoesN} ${questoesN === 1 ? "questão" : "questões"} valendo ${fmtBR(totalN, Number.isInteger(totalN) ? 0 : 2)}`
+            : ""}
+        </h3>
         <p className="mt-1 text-sm text-[var(--dim)]">Toque numa linha para lançar os acertos na calculadora.</p>
+        {linhasTabela.length === 0 && (
+          <p className="mt-3 text-sm text-[var(--dim)]">
+            Informe a nota total e a quantidade de questões para montar a tabelinha.
+          </p>
+        )}
         <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-          {TABELA_15.map(([n, notaTabela]) => {
-            const ativa = totalN === 100 && questoesN === 15 && acertosN === n && acertos.trim() !== "";
+          {linhasTabela.map((n) => {
+            const notaTabela =
+              totalN !== null && questoesN !== null ? fmtBR(((totalN / questoesN) * n) / 10, 1) : "—";
+            const ativa = acertosN === n && acertos.trim() !== "";
             return (
               <button
                 key={n}

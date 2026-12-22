@@ -5,7 +5,8 @@
 // vetor a partir dos mesmos caminhos da tela (sem embutir fonte),
 // então o impresso sai idêntico à tela.
 
-import { drawVisual, glyphSegments, GLYPH_SCALE } from "./symbol-geometry";
+import { drawBarra, drawFormula, drawVisual, glyphSegments, GLYPH_SCALE, type Drawing } from "./symbol-geometry";
+import { ehAlternativaFigura, normalizarQuestaoLayout } from "./questao-layout";
 import type { VisualSpec } from "./generator";
 
 export type ExamQuestion = {
@@ -48,6 +49,9 @@ const LETRAS = ["A", "B", "C", "D", "E"];
 // Versão B: questões e alternativas embaralhadas (semente fixa por prova,
 // então gerar de novo sai igual e o gabarito B corresponde).
 export function versionQuestions(questions: ExamQuestion[], meta: ExamMeta): ExamQuestion[] {
+  // Prova salva antes da correção de layout (parênteses achatados,
+  // figura de alternativa sem marcador) sai corrigida também no PDF.
+  questions = questions.map((q) => normalizarQuestaoLayout(q));
   if (meta.versao === "A") return questions;
   let seed = 2166136261;
   const key = meta.nome + questions.map((q) => q.id).join(",");
@@ -148,6 +152,20 @@ const CONTENT_W = PAGE_W - MARGIN * 2;
 const TOP = PAGE_H - 52;
 const BOTTOM = 56;
 
+// Largura aproximada em Helvetica, para posicionar o desenho inline
+// (fórmula/barra) logo depois do trecho de texto da mesma linha.
+function measureText(str: string, size: number, bold = false): number {
+  let w = 0;
+  for (const ch of str) {
+    if ("ilj.,:;'| ".includes(ch)) w += 0.28;
+    else if ("mwMW".includes(ch)) w += 0.86;
+    else if (ch >= "0" && ch <= "9") w += 0.556;
+    else if (ch === ch.toUpperCase() && ch !== ch.toLowerCase()) w += 0.67;
+    else w += 0.5;
+  }
+  return w * size * (bold ? 1.1 : 1);
+}
+
 class PdfWriter {
   pages: Op[][] = [[]];
   y = TOP;
@@ -163,15 +181,86 @@ class PdfWriter {
   ensure(height: number) {
     if (this.y - height < BOTTOM && this.ops().length > 0) this.newPage();
   }
+  // Desenho Bravura (fórmula/barra) nas coordenadas do PDF.
+  private drawing(d: Drawing, ox: number, oyTop: number, scale: number) {
+    const X = (v: number) => ox + v * scale;
+    const Y = (v: number) => oyTop - v * scale;
+    for (const p of d.prims) {
+      if (p.kind === "line") {
+        this.ops().push({ kind: "seg", x1: X(p.x1), y1: Y(p.y1), x2: X(p.x2), y2: Y(p.y2), width: p.w * scale });
+      } else if (p.kind === "path") {
+        this.ops().push({ kind: "path", pts: p.pts.map(([px, py]) => [X(px), Y(py)] as [number, number]), fill: p.fill, width: p.w * scale, close: p.close });
+      } else if (p.kind === "ellipse") {
+        this.ops().push({ kind: "ellipse", cx: X(p.cx), cy: Y(p.cy), rx: p.rx * scale, ry: p.ry * scale, fill: p.fill, rotate: -p.rotate });
+      } else if (p.kind === "rect") {
+        this.ops().push({ kind: "rect", x: X(p.x), y: Y(p.y + p.h), w: p.w * scale, h: p.h * scale, fill: p.fill });
+      } else if (p.kind === "glyph") {
+        this.ops().push({ kind: "glyph", code: p.code, x: X(p.x), y: Y(p.y), k: GLYPH_SCALE * scale });
+      }
+    }
+  }
   text(str: string, size = 11, bold = false, x = MARGIN, gapAfter = 0) {
-    const lines = wrap(str, size, CONTENT_W - (x - MARGIN));
+    // [[formula:3/4]] / [[barra:simples]] viram desenho Bravura no
+    // meio da linha; para a quebra de linha contam como 3 caracteres.
+    const tokens: string[] = [];
+    const prepared = str.replace(/\[\[(formula:\d+\/\d+|barra:(?:simples|dupla|final))\]\]/g, (_m, token: string) => {
+      tokens.push(token);
+      return `\u0001${tokens.length - 1}\u0002`;
+    });
+    // Linha com desenho inline quebra mais cedo: o desenho ocupa
+    // mais que os 3 caracteres do marcador na contagem.
+    const lines = wrap(prepared, size, (CONTENT_W - (x - MARGIN)) * (tokens.length ? 0.88 : 1));
     for (const line of lines) {
-      this.ensure(size + 5);
-      this.y -= size + 3;
-      this.ops().push({ kind: "text", x, y: this.y, size, bold, text: line });
-      this.y -= 2;
+      const hasToken = line.includes("\u0001");
+      this.ensure(hasToken ? size + 26 : size + 5);
+      this.y -= hasToken ? size + 13 : size + 3;
+      const baseline = this.y;
+      let cursor = x;
+      for (const part of line.split(/(\u0001\d+\u0002)/g)) {
+        const tokenMatch = part.match(/^\u0001(\d+)\u0002$/);
+        if (tokenMatch) {
+          const token = tokens[Number(tokenMatch[1])] ?? "";
+          const formula = token.match(/^formula:(\d+)\/(\d+)$/);
+          const d = formula
+            ? drawFormula(Number(formula[1]), Number(formula[2]))
+            : drawBarra(token.replace("barra:", ""));
+          const scale = 0.62;
+          this.drawing(d, cursor + 1, baseline + 17, scale);
+          cursor += d.width * scale + 3;
+        } else if (part) {
+          this.ops().push({ kind: "text", x: cursor, y: baseline, size, bold, text: part });
+          cursor += measureText(part, size, bold);
+        }
+      }
+      this.y -= hasToken ? 11 : 2;
     }
     this.y -= gapAfter;
+  }
+  // Marcador/letra com a figura da alternativa ao lado, na mesma
+  // linha, em altura proporcional (nunca empilhada sem marcador).
+  markerImage(
+    marker: string,
+    img: { arquivo: string; largura: number; altura: number },
+    opts: { x?: number; size?: number; bold?: boolean; suffix?: string } = {},
+  ) {
+    const x = opts.x ?? MARGIN + 18;
+    const size = opts.size ?? 11;
+    if (!this.imageBytes.has(img.arquivo)) {
+      this.text(marker + (opts.suffix ?? ""), size, opts.bold ?? false, x, 1);
+      return;
+    }
+    const h = 44;
+    const w = Math.min(250, (h * img.largura) / img.altura);
+    this.ensure(h + 12);
+    const top = this.y;
+    const baseline = top - 29;
+    this.ops().push({ kind: "text", x, y: baseline, size, bold: opts.bold ?? false, text: marker });
+    const imgX = x + measureText(marker, size, opts.bold ?? false) + 10;
+    this.ops().push({ kind: "image", arquivo: img.arquivo, x: imgX, y: top - h - 4, w, h });
+    if (opts.suffix) {
+      this.ops().push({ kind: "text", x: imgX + w + 10, y: baseline, size, bold: opts.bold ?? false, text: opts.suffix });
+    }
+    this.y = top - h - 10;
   }
   rule(gray = 0.75, width = 0.7, gapAfter = 8) {
     this.ensure(6 + gapAfter);
@@ -426,16 +515,25 @@ export function buildExamPdf(questions: ExamQuestion[], meta: ExamMeta, imageByt
     }
     if (q.tipo === "multipla_escolha" && q.alternativas) {
       q.alternativas.forEach((alt, j) => {
-        w.text(`${(LETRAS[j] ?? "").toLowerCase()}) ${alt}`, 11, false, MARGIN + 18, 1);
-        for (const img of q.imagens ?? []) {
-          if (img.alt === j) w.image(img, 90, 36);
+        const marker = `${(LETRAS[j] ?? "").toLowerCase()})`;
+        const figuras = (q.imagens ?? []).filter((img) => img.alt === j);
+        const primeira = figuras[0];
+        if (primeira && ehAlternativaFigura(alt)) {
+          // Alternativa é a própria figura: marcador ao lado dela.
+          w.markerImage(marker, primeira);
+          for (const img of figuras.slice(1)) w.image(img, 64, 42);
+        } else {
+          w.text(`${marker} ${alt}`, 11, false, MARGIN + 18, 1);
+          for (const img of figuras) w.image(img, 64, 42);
         }
       });
       w.y -= 8;
     } else if (q.tipo === "verdadeiro_falso") {
       w.text("(   ) Verdadeiro        (   ) Falso", 11, false, MARGIN + 18, 10);
     } else if (q.tipo === "completar") {
-      if ((q.imagens ?? []).length > 0) w.answerLines(3);
+      // Associação com "( )" no enunciado já tem onde marcar.
+      if (q.enunciado.includes("( )")) w.y -= 8;
+      else if ((q.imagens ?? []).length > 0) w.answerLines(3);
       else w.text("Resposta: ________________________________________", 11, false, MARGIN + 18, 10);
     } else if (q.tipo === "pratica_oral") {
       w.text("(Item prático oral: executar diante do instrutor.)", 10.5, false, MARGIN + 18, 10);
@@ -473,19 +571,28 @@ export function buildGabaritoPdf(questions: ExamQuestion[], meta: ExamMeta, imag
           ? `${q.fonte || "Caderno de Exercícios"}${q.fase ? ` · Fase ${q.fase} · item ${q.item}` : ""} · ${q.titulo_topico}`
           : `Fase ${q.fase} · item ${q.item} · ${q.titulo_topico} · pág. ${q.pagina_ref}`;
     let resposta = q.resposta;
+    let figuraCerta: { arquivo: string; largura: number; altura: number } | undefined;
     if (!resposta.trim()) {
       resposta = "A conferir - sem gabarito marcado no caderno; marque a certa em Editar no banco";
     } else if (q.tipo === "multipla_escolha" && q.alternativas) {
       const idx = LETRAS.indexOf(q.resposta.trim().toUpperCase());
-      resposta = `${q.resposta.trim().toUpperCase()}) ${q.alternativas[idx] ?? ""}`;
+      const textoAlt = q.alternativas[idx] ?? "";
+      figuraCerta = (q.imagens ?? []).find((img) => img.alt === idx);
+      resposta =
+        figuraCerta && ehAlternativaFigura(textoAlt)
+          ? `${q.resposta.trim().toUpperCase()})`
+          : `${q.resposta.trim().toUpperCase()}) ${textoAlt}`;
     }
-    w.text(`${i + 1}. ${resposta}${q.conferir_gabarito ? "   [CONFERIR GABARITO]" : ""}`, 11.5, true, MARGIN, 1);
-    // Figura da alternativa correta, quando a alternativa é uma imagem.
-    if (q.tipo === "multipla_escolha" && q.resposta.trim()) {
-      const idx = LETRAS.indexOf(q.resposta.trim().toUpperCase());
-      for (const img of q.imagens ?? []) {
-        if (img.alt === idx) w.image(img, 90, 36);
-      }
+    if (figuraCerta && ehAlternativaFigura(q.alternativas?.[LETRAS.indexOf(q.resposta.trim().toUpperCase())] ?? "")) {
+      w.markerImage(`${i + 1}. ${resposta}`, figuraCerta, {
+        x: MARGIN,
+        size: 11.5,
+        bold: true,
+        suffix: q.conferir_gabarito ? "[CONFERIR GABARITO]" : undefined,
+      });
+    } else {
+      w.text(`${i + 1}. ${resposta}${q.conferir_gabarito ? "   [CONFERIR GABARITO]" : ""}`, 11.5, true, MARGIN, 1);
+      if (figuraCerta) w.image(figuraCerta, 64, 36);
     }
     if (q.explicacao_curta) w.text(q.explicacao_curta, 10.5, false, MARGIN + 18, 1);
     w.text(ref, 9.5, false, MARGIN + 18, 9);

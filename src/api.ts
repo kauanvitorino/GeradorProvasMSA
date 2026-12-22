@@ -4,6 +4,7 @@
 // exercícios importados do Caderno de Exercícios v2.4 (gabarito a conferir).
 import { SEED } from "./seed-data";
 import { CADERNO_317 } from "./caderno-seed";
+import { normalizarQuestaoLayout } from "./questao-layout";
 
 export type ImagemQuestao = {
   arquivo: string;
@@ -92,13 +93,15 @@ function seedState(): StoredState {
   };
 }
 
-// Questões gravadas por versões anteriores podem não ter nivel/imagens.
+// Questões gravadas por versões anteriores podem não ter nivel/imagens;
+// as importadas antes da correção de layout (parênteses achatados,
+// alternativas-imagem sem marcador) são normalizadas sem tocar no gabarito.
 function normalize(q: Question): Question {
-  return {
+  return normalizarQuestaoLayout({
     ...q,
     nivel: typeof q.nivel === "number" ? q.nivel : 1,
     imagens: Array.isArray(q.imagens) ? q.imagens : [],
-  };
+  });
 }
 
 function load(): StoredState {

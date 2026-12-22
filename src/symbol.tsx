@@ -1,4 +1,4 @@
-import { drawVisual, GLYPH_SCALE, type Prim } from "./symbol-geometry";
+import { drawBarra, drawFormula, drawVisual, GLYPH_SCALE, type Drawing, type Prim } from "./symbol-geometry";
 import { GLIFOS_BRAVURA } from "./glifos-bravura";
 import type { VisualSpec } from "./generator";
 
@@ -38,6 +38,41 @@ function PrimEl({ p }: { p: Prim }) {
       );
     }
   }
+}
+
+function InlineDrawing({ d, label, alturaEm }: { d: Drawing; label: string; alturaEm: number }) {
+  return (
+    <svg
+      role="img"
+      aria-label={label}
+      viewBox={`0 0 ${d.width} ${d.height}`}
+      className="inline-block w-auto align-[-0.62em] text-[var(--text)]"
+      style={{ height: `${alturaEm}em` }}
+      preserveAspectRatio="xMidYMid meet"
+    >
+      {d.prims.map((p, i) => (
+        <PrimEl key={i} p={p} />
+      ))}
+    </svg>
+  );
+}
+
+// Fórmula de compasso no meio da frase, dígitos Bravura empilhados
+// como na pauta (o marcador [[formula:3/4]] do enunciado).
+export function InlineFormula({ numerador, denominador }: { numerador: number; denominador: number }) {
+  return (
+    <InlineDrawing
+      d={drawFormula(numerador, denominador)}
+      label={`fórmula de compasso ${numerador}/${denominador}`}
+      alturaEm={1.9}
+    />
+  );
+}
+
+// Barra de compasso ao lado do nome, na questão de associação
+// (marcador [[barra:simples|dupla|final]] do enunciado).
+export function InlineBarra({ tipo }: { tipo: string }) {
+  return <InlineDrawing d={drawBarra(tipo)} label={`barra ${tipo}`} alturaEm={1.9} />;
 }
 
 export function MusicSymbol({ spec, label }: { spec: VisualSpec; label: string }) {

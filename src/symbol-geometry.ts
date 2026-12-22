@@ -180,6 +180,35 @@ function barlineGlyph(prims: Prim[], bx: number, tipo: string, top = TOP) {
   }
 }
 
+// Fórmula de compasso solta (sem pauta), para entrar no meio da frase
+// do enunciado: dígitos Bravura centrados em cada metade, como na
+// pauta — numerador de dois dígitos (12/8) lado a lado.
+export function drawFormula(numerador: number, denominador: number): Drawing {
+  const prims: Prim[] = [];
+  const digitos = (n: number) => String(Math.max(0, Math.trunc(n))).split("").map(Number);
+  const cima = digitos(numerador);
+  const baixo = digitos(denominador);
+  const passo = 15;
+  const largura = Math.max(cima.length, baixo.length) * passo + 4;
+  const desenha = (ds: number[], cy: number) => {
+    const inicio = largura / 2 - ((ds.length - 1) * passo) / 2;
+    ds.forEach((d, i) => digitGlyph(prims, inicio + i * passo, cy, d));
+  };
+  desenha(cima, 10);
+  desenha(baixo, 30);
+  return { width: largura, height: 40, prims };
+}
+
+// Barra de compasso solta num trecho curto de pauta, para a questão
+// de associação (simples/dupla/final ao lado do nome).
+export function drawBarra(tipo: string): Drawing {
+  const prims: Prim[] = [];
+  const top = 2;
+  staff(prims, 2, 54, top);
+  barlineGlyph(prims, 40, `barra_${tipo}`, top);
+  return { width: 56, height: 44, prims };
+}
+
 const SHARP_POS = [8, 5, 9, 6, 3, 7, 4];
 const FLAT_POS = [4, 7, 3, 6, 2, 5, 1];
 

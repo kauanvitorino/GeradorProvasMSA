@@ -12,7 +12,8 @@ import {
   type VisualSpec,
 } from "./generator";
 import { CADERNO_IMAGENS } from "./caderno-imagens";
-import { MusicSymbol } from "./symbol";
+import { InlineBarra, InlineFormula, MusicSymbol } from "./symbol";
+import { ehAlternativaFigura, normalizarQuestaoLayout } from "./questao-layout";
 import { buildExamPdf, buildGabaritoPdf, type ExamMeta } from "./pdf";
 
 const FIELDS = {
@@ -31,7 +32,6 @@ const FIELDS = {
 function SafeAreaTopScrim(_props: { backgroundColor?: string }) {
   return null;
 }
-
 type Question = State["questions"][number];
 // Questão da prova montada: do banco ou gerada (visual/origem/molde extras)
 type ProvaQuestion = Question & {
@@ -162,7 +162,28 @@ function RefLine({ q }: { q: Question }) {
 
 type ImagemQuestao = Question["imagens"][number];
 
+// Texto do enunciado/alternativa com os marcadores musicais inline:
+// [[formula:3/4]] vira a fórmula empilhada em dígitos Bravura e
+// [[barra:simples]] o desenho da barra, no ponto da frase.
+function EnunciadoTexto({ texto, className }: { texto: string; className?: string }) {
+  const partes = texto.split(/(\[\[(?:formula:\d+\/\d+|barra:(?:simples|dupla|final))\]\])/g);
+  return (
+    <p className={className}>
+      {partes.map((parte, i) => {
+        const formula = parte.match(/^\[\[formula:(\d+)\/(\d+)\]\]$/);
+        if (formula) {
+          return <InlineFormula key={i} numerador={Number(formula[1])} denominador={Number(formula[2])} />;
+        }
+        const barra = parte.match(/^\[\[barra:(simples|dupla|final)\]\]$/);
+        if (barra) return <InlineBarra key={i} tipo={barra[1] as string} />;
+        return <span key={i}>{parte}</span>;
+      })}
+    </p>
+  );
+}
+
 // Imagens do caderno (recortes de partitura/figuras) que viajam com o exercício.
+// Tamanho proporcional ao recorte: figura estreita não é esticada.
 function ImagensEnunciado({ imagens, numero }: { imagens?: ImagemQuestao[]; numero?: number }) {
   const doEnunciado = (imagens ?? []).filter((im) => im.alt === null);
   if (doEnunciado.length === 0) return null;
@@ -178,7 +199,6 @@ function ImagensEnunciado({ imagens, numero }: { imagens?: ImagemQuestao[]; nume
             alt={`Figura do exercício${numero ? ` ${numero}` : ""} (recorte do Caderno de Exercícios)`}
             loading="lazy"
             className="max-h-80 w-auto max-w-full rounded-md border border-[var(--border)] bg-white object-contain"
-            style={im.largura < 100 ? { width: im.largura * 2 } : undefined}
           />
         );
       })}
@@ -186,11 +206,13 @@ function ImagensEnunciado({ imagens, numero }: { imagens?: ImagemQuestao[]; nume
   );
 }
 
+// Figura da alternativa ao lado do marcador, altura fixa proporcional
+// (fórmula 4/2 e trecho de pauta saem legíveis, sem virar cartaz).
 function ImagensAlternativa({ imagens, alt }: { imagens?: ImagemQuestao[]; alt: number }) {
   const daAlt = (imagens ?? []).filter((im) => im.alt === alt);
   if (daAlt.length === 0) return null;
   return (
-    <span className="mt-1 block space-y-1">
+    <span className="inline-flex flex-wrap items-center gap-2">
       {daAlt.map((im, i) => {
         const url = CADERNO_IMAGENS[im.arquivo];
         if (!url) return null;
@@ -200,7 +222,7 @@ function ImagensAlternativa({ imagens, alt }: { imagens?: ImagemQuestao[]; alt: 
             src={url}
             alt={`Figura da alternativa ${"abcde"[alt]}`}
             loading="lazy"
-            className="max-h-28 w-auto max-w-full rounded-md border border-[var(--border)] bg-white object-contain"
+            className="h-16 w-auto max-w-full rounded-md border border-[var(--border)] bg-white object-contain"
           />
         );
       })}
@@ -211,14 +233,21 @@ function ImagensAlternativa({ imagens, alt }: { imagens?: ImagemQuestao[]; alt: 
 function AlternativasLista({ q }: { q: Question }) {
   if (q.tipo !== "multipla_escolha" || !q.alternativas) return null;
   return (
-    <ul className="mt-1 space-y-0.5 text-sm">
-      {q.alternativas.map((alt, j) => (
-        <li key={j} className={q.resposta && q.resposta === LETRAS[j] ? "font-semibold text-[var(--ok)]" : ""}>
-          {"abcde"[j]}) {alt}
-          {q.resposta && q.resposta === LETRAS[j] ? " ✓" : ""}
-          <ImagensAlternativa imagens={q.imagens} alt={j} />
-        </li>
-      ))}
+    <ul className="mt-1.5 space-y-1.5 text-sm">
+      {q.alternativas.map((alt, j) => {
+        const temFigura = (q.imagens ?? []).some((im) => im.alt === j);
+        const correta = !!q.resposta && q.resposta === LETRAS[j];
+        return (
+          <li key={j} className={`flex items-center gap-2 ${correta ? "font-semibold text-[var(--ok)]" : ""}`}>
+            <span className="shrink-0 font-medium">{"abcde"[j]})</span>
+            {temFigura && ehAlternativaFigura(alt) ? null : (
+              <EnunciadoTexto texto={alt} className="whitespace-pre-line" />
+            )}
+            <ImagensAlternativa imagens={q.imagens} alt={j} />
+            {correta ? <span aria-label="alternativa correta">✓</span> : null}
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -325,7 +354,10 @@ export function App() {
     onError: (e) => setErro(`Não consegui salvar: ${e instanceof Error ? e.message : String(e)}`),
   });
 
-  const questions = state.data?.questions ?? [];
+  const questions = useMemo(
+    () => (state.data?.questions ?? []).map((q) => normalizarQuestaoLayout(q)),
+    [state.data],
+  );
   const topics = state.data?.topics ?? [];
   const exams = state.data?.exams ?? [];
 
@@ -581,7 +613,13 @@ export function App() {
       // Pré-carrega os bytes JPEG das imagens do caderno para embutir no PDF,
       // com timeout: imagem que não vem não trava a geração (PDF sai sem ela).
       const imageBytes = new Map<string, Uint8Array>();
-      const arquivos = [...new Set(selecionadas.flatMap((q) => (q.imagens ?? []).map((im) => im.arquivo)))];
+      const arquivos = [
+        ...new Set(
+          selecionadas.flatMap((q) =>
+            (normalizarQuestaoLayout(q).imagens ?? []).map((im) => im.arquivo),
+          ),
+        ),
+      ];
       await Promise.all(
         arquivos.map(async (arquivo) => {
           const url = CADERNO_IMAGENS[arquivo];
@@ -709,7 +747,7 @@ export function App() {
     } catch {
       /* filtros antigos ilegíveis: mantém os atuais */
     }
-    setSelecionadas(qs);
+    setSelecionadas(qs.map((q) => normalizarQuestaoLayout(q)));
     setNome(exam.nome);
     setTurma(exam.turma);
     setData(exam.data ?? "");
@@ -1230,7 +1268,7 @@ export function App() {
                       <div className="flex items-start gap-2">
                         <span className="font-serif text-lg font-bold">{i + 1}.</span>
                         <div className="min-w-0 flex-1">
-                          <p className="whitespace-pre-line font-serif text-base">{q.enunciado}</p>
+                          <EnunciadoTexto texto={q.enunciado} className="whitespace-pre-line font-serif text-base leading-relaxed" />
                           {q.visual && (
                             <MusicSymbol spec={q.visual} label={`Símbolo musical da questão ${i + 1}`} />
                           )}
@@ -1309,7 +1347,7 @@ export function App() {
                       .map((q) => (
                         <li key={q.id} className="flex items-start gap-2 border-t border-[var(--border)] pt-2">
                           <div className="min-w-0 flex-1">
-                            <p className="whitespace-pre-line text-sm">{q.enunciado}</p>
+                            <EnunciadoTexto texto={q.enunciado} className="whitespace-pre-line text-sm leading-relaxed" />
                             <ImagensEnunciado imagens={q.imagens} />
                             <RefLine q={q} />
                           </div>
@@ -1905,7 +1943,7 @@ function Banco({
       <ul className="space-y-3">
         {filtered.slice(0, limite).map((q) => (
           <li key={q.id} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
-            <p className="whitespace-pre-line font-serif text-base">{q.enunciado}</p>
+            <EnunciadoTexto texto={q.enunciado} className="whitespace-pre-line font-serif text-base leading-relaxed" />
             <ImagensEnunciado imagens={q.imagens} />
             <AlternativasLista q={q} />
             <RespostaLinha q={q} />
@@ -2063,7 +2101,9 @@ function QuestionForm({
             Importado sem gabarito: marque a alternativa certa (ou registre o critério) e desmarque
             “conferir gabarito” quando conferir.
           </p>
+          <EnunciadoTexto texto={initial.enunciado} className="mt-1 whitespace-pre-line leading-relaxed" />
           <ImagensEnunciado imagens={initial.imagens} />
+          <AlternativasLista q={initial} />
         </div>
       )}
       {initial?.modulo !== "instrutor" && fase > 0 && (
@@ -2212,6 +2252,10 @@ function QuestionForm({
             tipo === "completar" ? "Use ______ para a lacuna. Ex.: Complete: a semibreve vale ______ semínimas." : ""
           }
         />
+        <p className="mt-1 text-xs text-[var(--dim)]">
+          Fórmula de compasso no meio da frase: escreva [[formula:3/4]] e ela é desenhada empilhada,
+          na tela e no PDF.
+        </p>
       </div>
 
       {tipo === "multipla_escolha" && (
@@ -2240,7 +2284,11 @@ function QuestionForm({
                   </button>
                 )}
               </div>
-              {initial && <ImagensAlternativa imagens={initial.imagens} alt={j} />}
+              {initial && (
+                <span className="mt-1 flex items-center gap-2 pl-8">
+                  <ImagensAlternativa imagens={initial.imagens} alt={j} />
+                </span>
+              )}
             </div>
           ))}
           {alternativas.length < 5 && (
@@ -2268,7 +2316,7 @@ function QuestionForm({
             <option value="">Ainda não conferida (gabarito a conferir)</option>
             {alternativas.map((alt, j) => (
               <option key={j} value={LETRAS[j]}>
-                {"abcde"[j]}) {alt || "…"}
+                {"abcde"[j]}) {ehAlternativaFigura(alt) ? `figura da alternativa ${"abcde"[j]}` : alt || "…"}
               </option>
             ))}
           </select>

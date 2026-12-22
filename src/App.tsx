@@ -30,6 +30,7 @@ const FIELDS = {
 function SafeAreaTopScrim(_props: { backgroundColor?: string }) {
   return null;
 }
+
 type Question = State["questions"][number];
 // Questão da prova montada: do banco ou gerada (visual/origem/molde extras)
 type ProvaQuestion = Question & {
@@ -135,11 +136,12 @@ export function App() {
   const [difs, setDifs] = useState<Set<string>>(new Set());
   const [quantidade, setQuantidade] = useState(10);
   const [selecionadas, setSelecionadas] = useState<ProvaQuestion[]>([]);
-  // Gerador por fase (blueprint de 15)
+  // Gerador por fase (quantidade definida pelo instrutor, padrão 15)
   const [modo, setModo] = useState<"fase" | "livre">("fase");
   const [faseSel, setFaseSel] = useState(1);
   const [fonte, setFonte] = useState<"geradas" | "banco" | "mistura">("geradas");
   const [qtdBanco, setQtdBanco] = useState(7);
+  const [qtdTotal, setQtdTotal] = useState(15);
   const [ultimasAssinaturas, setUltimasAssinaturas] = useState<Set<string>>(new Set());
   const [ultimaFaseGerada, setUltimaFaseGerada] = useState<number | null>(null);
   const [hinoBloco, setHinoBloco] = useState<string | null>(null);
@@ -174,6 +176,7 @@ export function App() {
           faseSel,
           fonte,
           qtdBanco,
+          qtdTotal,
           periodos: [...periodos],
           fases: [...fases],
           itens: [...itens],
@@ -221,6 +224,10 @@ export function App() {
         : null;
 
   const conferirCount = selecionadas.filter((q) => q.conferir_gabarito).length;
+  // Bloco de análise de hino acompanha o tamanho da prova: 3 nas provas
+  // de 10+, 2 nas de 6 a 9, 1 nas de 3 a 5, nenhum nas de 1 ou 2.
+  const blocoHino = qtdTotal >= 10 ? 3 : qtdTotal >= 6 ? 2 : qtdTotal >= 3 ? 1 : 0;
+  const maxBancoMistura = Math.max(1, qtdTotal - blocoHino);
 
   const fasesDisponiveis = useMemo(() => {
     const base = periodos.size === 0 ? [1, 2, 3, 4] : [...periodos];
@@ -242,20 +249,20 @@ export function App() {
     let hino: string | null = null;
 
     if (fonte === "banco") {
-      resultado = shuffle(bancoFase).slice(0, 15);
+      resultado = shuffle(bancoFase).slice(0, qtdTotal);
       avisoGeracao =
-        bancoFase.length < 15
-          ? `O banco tem só ${bancoFase.length} ${bancoFase.length === 1 ? "questão" : "questões"} da fase ${faseSel}, menos que as 15 do blueprint. Use “Só geradas” ou “Mistura” para completar.`
-          : `15 questões sorteadas do banco da fase ${faseSel} (${bancoFase.length} disponíveis).`;
+        bancoFase.length < qtdTotal
+          ? `O banco tem só ${bancoFase.length} ${bancoFase.length === 1 ? "questão" : "questões"} da fase ${faseSel}, menos que as ${qtdTotal} pedidas. Use “Só geradas” ou “Mistura” para completar.`
+          : `${qtdTotal} questões sorteadas do banco da fase ${faseSel} (${bancoFase.length} disponíveis).`;
     } else {
-      const doBanco = fonte === "mistura" ? Math.min(qtdBanco, bancoFase.length, 12) : 0;
-      const totalGeradas = 15 - doBanco;
+      const doBanco = fonte === "mistura" ? Math.min(qtdBanco, bancoFase.length, maxBancoMistura) : 0;
+      const totalGeradas = qtdTotal - doBanco;
       const r = gerarAvaliacaoFase({
         fase: faseSel,
         topics,
         seed,
         total: totalGeradas,
-        blocoHino: 3,
+        blocoHino,
         evitar,
       });
       hino = r.hinoNumero;
@@ -437,6 +444,7 @@ export function App() {
       if (typeof cfg.faseSel === "number") setFaseSel(cfg.faseSel);
       if (cfg.fonte === "geradas" || cfg.fonte === "banco" || cfg.fonte === "mistura") setFonte(cfg.fonte);
       if (typeof cfg.qtdBanco === "number") setQtdBanco(cfg.qtdBanco);
+      if (typeof cfg.qtdTotal === "number") setQtdTotal(Math.max(1, Math.min(60, cfg.qtdTotal)));
     } catch {
       /* filtros antigos ilegíveis: mantém os atuais */
     }
@@ -516,7 +524,7 @@ export function App() {
             <div className="flex overflow-hidden rounded-lg border border-[var(--border)]" role="group" aria-label="Modo de montagem">
               {(
                 [
-                  ["fase", "Avaliação por fase (15)"],
+                  ["fase", `Avaliação por fase (${qtdTotal})`],
                   ["livre", "Livre (banco)"],
                 ] as const
               ).map(([key, label]) => (
@@ -537,13 +545,51 @@ export function App() {
             {modo === "fase" && (
               <div className="space-y-4">
                 <div>
-                  <h2 className="font-serif text-xl font-bold">Avaliação da fase · 15 questões</h2>
+                  <h2 className="font-serif text-xl font-bold">
+                    Avaliação da fase · {qtdTotal} {qtdTotal === 1 ? "questão" : "questões"}
+                  </h2>
                   <p className="mt-1 text-sm text-[var(--dim)]">
-                    Blueprint: 12 questões da fase distribuídas pelos itens (calculáveis, conceituais e
-                    visuais) + bloco de 3 de análise de um hino sorteado da base dos 486. Gabarito
-                    comentado com referência de página. {TOTAL_MOLDES} moldes geradores; bloco de hino
-                    usa {TOTAL_HINOS_BLOCO} hinos com dados conferidos.
+                    {blocoHino > 0
+                      ? `${qtdTotal - blocoHino} questões da fase distribuídas pelos itens (calculáveis, conceituais e visuais) + bloco de ${blocoHino} de análise de um hino sorteado da base dos 486. `
+                      : `Questões da fase distribuídas pelos itens (calculáveis, conceituais e visuais), sem bloco de hino nesse tamanho. `}
+                    Gabarito comentado com referência de página. {TOTAL_MOLDES} moldes geradores; bloco
+                    de hino usa {TOTAL_HINOS_BLOCO} hinos com dados conferidos.
                   </p>
+                  <div className="mt-3 flex flex-wrap items-center gap-3">
+                    <label htmlFor="qtd-total" className="text-sm font-semibold">
+                      Quantas questões aplicar:
+                    </label>
+                    <input
+                      id="qtd-total"
+                      aria-label="Quantas questões aplicar"
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={qtdTotal}
+                      onChange={(e) => {
+                        const n = Math.max(1, Math.min(60, Number(e.target.value) || 1));
+                        setQtdTotal(n);
+                        setQtdBanco((atual) => Math.max(1, Math.min(atual, Math.max(1, n - (n >= 10 ? 3 : n >= 6 ? 2 : n >= 3 ? 1 : 0)))));
+                      }}
+                      className="w-20 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base"
+                    />
+                    <div className="flex flex-wrap gap-1.5" role="group" aria-label="Quantidades rápidas">
+                      {[5, 10, 15, 20, 30].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          aria-pressed={qtdTotal === n}
+                          className={chipClass(qtdTotal === n)}
+                          onClick={() => {
+                            setQtdTotal(n);
+                            setQtdBanco((atual) => Math.max(1, Math.min(atual, Math.max(1, n - (n >= 10 ? 3 : n >= 6 ? 2 : n >= 3 ? 1 : 0)))));
+                          }}
+                        >
+                          {n}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
                 <div>
                   <span className={labelClass}>Fase do MSA</span>
@@ -590,20 +636,21 @@ export function App() {
                   {fonte === "mistura" && (
                     <div className="mt-3 flex items-center gap-3">
                       <label htmlFor="qtd-banco" className="text-sm font-medium">
-                        Questões do banco (de 15):
+                        Questões do banco (de {qtdTotal}):
                       </label>
                       <input
                         id="qtd-banco"
                         aria-label="Questões do banco na mistura"
                         type="number"
                         min={1}
-                        max={12}
-                        value={qtdBanco}
-                        onChange={(e) => setQtdBanco(Math.max(1, Math.min(12, Number(e.target.value) || 1)))}
+                        max={maxBancoMistura}
+                        value={Math.min(qtdBanco, maxBancoMistura)}
+                        onChange={(e) => setQtdBanco(Math.max(1, Math.min(maxBancoMistura, Number(e.target.value) || 1)))}
                         className="w-20 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base"
                       />
                       <span className="text-sm text-[var(--dim)]">
-                        {15 - qtdBanco} geradas (inclui bloco de 3 do hino) · banco da fase {faseSel}:{" "}
+                        {qtdTotal - Math.min(qtdBanco, maxBancoMistura)} geradas
+                        {blocoHino > 0 ? ` (inclui bloco de ${blocoHino} do hino)` : ""} · banco da fase {faseSel}:{" "}
                         {questions.filter((q) => q.modulo !== "instrutor" && q.fase === faseSel).length} questões
                       </span>
                     </div>
@@ -611,7 +658,7 @@ export function App() {
                   {fonte === "banco" && (
                     <p className="mt-2 text-sm text-[var(--dim)]">
                       Banco da fase {faseSel}: {questions.filter((q) => q.modulo !== "instrutor" && q.fase === faseSel).length}{" "}
-                      questões (blueprint pede 15).
+                      questões (você pediu {qtdTotal}).
                     </p>
                   )}
                 </div>

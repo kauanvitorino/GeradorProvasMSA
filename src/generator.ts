@@ -37,6 +37,8 @@ export type GenQuestion = {
   conferir_gabarito: boolean;
   origem: "gerada" | "hino";
   modulo: "msa";
+  nivel: number;
+  imagens: { arquivo: string; largura: number; altura: number; alt: number | null }[];
   tema: string;
   fonte: string;
   molde: string;
@@ -164,6 +166,8 @@ function mc(
     tema: "",
     fonte: "",
     origem,
+    nivel: 1,
+    imagens: [],
     molde,
     visual,
     assinatura: `${enunciado}||${[...alts].sort().join("|")}`,
@@ -1538,6 +1542,128 @@ const HINO_TIPOS: HinoTipo[] = [
   },
 ];
 
+// ================= NÍVEIS DE ELABORAÇÃO =================
+// Pedido do instrutor: nível 1 = o que está no MSA (pergunta direta);
+// nível 2 = coloca exemplo (exemplo do item antes da pergunta, para aplicar);
+// nível 3 = elaboração com exemplo (erro de candidato, duas etapas,
+// justificativa). O molde gera a questão-base (nível 1) e esta camada elabora
+// por cima sem mudar alternativas nem gabarito.
+export type NivelGeracao = 1 | 2 | 3 | "misto";
+export const NIVEL_LABEL: Record<string, string> = {
+  "1": "Nível 1 · direto do MSA",
+  "2": "Nível 2 · com exemplo",
+  "3": "Nível 3 · elaboração",
+  misto: "Misto · 1 → 2 → 3",
+};
+
+const EXEMPLOS_POR_ITEM: Record<string, string> = {
+  "1.1": "o som do violino e o silêncio entre duas notas de um hino",
+  "1.2": "a melodia do soprano soando junto com as outras vozes, no ritmo do compasso",
+  "1.3": "dois instrumentos tocando a mesma nota, um fraco e outro forte, com timbres diferentes",
+  "1.4": "a sequência Dó-Ré-Mi-Fá-Sol-Lá-Si subindo e voltando",
+  "1.5": "as cinco linhas e os quatro espaços onde as notas do hino são escritas",
+  "1.6": "a clave de Sol no início da pauta do soprano e a clave de Fá na do baixo",
+  "2.1": "uma semibreve valendo o dobro de uma mínima e o quádruplo de uma semínima",
+  "2.2": "um hino dividido em compassos pelas barras verticais da pauta",
+  "2.3": "a barra simples separando compassos e a barra final encerrando o hino",
+  "2.4": "um compasso 4/4 preenchido com quatro semínimas",
+  "2.5": "a pulsação regular marcada pelo metrônomo enquanto se lê o ritmo",
+  "2.6": "ler o exercício pronunciando “tá” em cada som e silêncio nas pausas",
+  "3.1": "as onze linhas que juntam as claves de Sol, Dó e Fá num só sistema",
+  "3.2": "ler primeiro só o ritmo, depois os movimentos e por fim cantar as notas",
+  "3.3": "a mão desenhando o movimento de condução enquanto o grupo solfeja",
+  "3.4": "o movimento em 4: baixo, esquerda, direita e cima",
+  "3.5": "o metrônomo a 60 bpm marcando um tempo por segundo",
+  "4.1": "duas notas ligadas somando as durações como um som só",
+  "4.2": "uma mínima pontuada valendo três tempos",
+  "4.3": "a distância de Dó a Sol contando cinco notas",
+  "4.4": "um compasso 3/4 com três semínimas, como numa valsa",
+  "4.5": "o movimento de solfejo em 3: baixo, direita e cima",
+  "4.6": "um compasso 2/4 com duas semínimas, como numa marcha",
+  "4.7": "o movimento de solfejo em 2: baixo e cima",
+  "5.1": "três colcheias de tercina ocupando o tempo de duas",
+  "5.2": "a fermata sobre a nota final, segurando o som além do valor escrito",
+  "5.3": "um compasso 6/8 com dois pulsos de três colcheias",
+  "5.4": "o movimento de solfejo em 6 com os dois grupos de três",
+  "5.5": "o movimento alternativo em 6, mais simples, para compassos rápidos",
+  "6.1": "de Dó a Ré há um tom; de Mi a Fá, só meio tom",
+  "6.2": "Fá♯ subindo meio tom e Si♭ descendo meio tom",
+  "6.3": "a escala de Dó maior subindo nota a nota até a oitava",
+  "6.4": "a escala diatônica com tons e semitons nos lugares certos",
+  "6.5": "a escala maior com a fórmula tom-tom-semitom-tom-tom-tom-semitom",
+  "6.6": "Sol maior com um sustenido e Ré maior com dois",
+  "6.7": "Fá maior com um bemol e Si♭ maior com dois",
+  "7.1": "os sustenidos ou bemóis escritos logo depois da clave",
+  "7.2": "um compasso 9/8 com três pulsos de três colcheias",
+  "7.3": "o movimento de solfejo em 9 seguindo os três pulsos",
+  "7.4": "o movimento alternativo em 9 para andamento mais rápido",
+  "7.5": "um compasso 12/8 com quatro pulsos de três colcheias",
+  "7.6": "o movimento de solfejo em 12 seguindo os quatro pulsos",
+  "7.7": "o movimento alternativo em 12 marcando só os pulsos principais",
+  "8.1": "um hino em Sol maior, com Fá♯ na armadura do começo ao fim",
+  "8.2": "um sustenido escrito só naquele compasso, valendo até a barra seguinte",
+  "9.1": "as barras de repetição mandando voltar e tocar o trecho de novo",
+  "10.1": "o trecho em piano e depois em forte, com crescendo no meio",
+  "11.1": "o primeiro tempo do compasso, mais forte que os demais",
+  "11.2": "um compasso 2/4, cuja unidade se divide em duas partes iguais",
+  "11.3": "um compasso 6/8, cuja unidade se divide em três partes",
+  "11.4": "um hino que alterna compassos de fórmulas diferentes",
+  "12.1": "a nota que começa no tempo fraco e se prolonga sobre o tempo forte",
+  "12.2": "o som que entra no contratempo, com pausa no tempo forte",
+  "13.1": "um hino começando no tempo forte, outro com anacruse e outro em contratempo",
+  "14.1": "a colcheia pontuada seguida de semicolcheia dentro do mesmo tempo",
+  "15.1": "a faixa de velocidade marcada no início do hino, em bpm",
+  "15.2": "o poco rallentando pedindo para retardar um pouco o andamento",
+  "15.3": "acelerar sem indicação, mudando o andamento por conta própria",
+  "16.1": "a frase musical completa e suas semifrases separadas pelas vírgulas",
+  "16.2": "executar o hino com a expressão e as dinâmicas que ele pede",
+  "16.3": "a palavra de expressão escrita no canto do hino, como “Com alegria”",
+};
+
+function exemploDoItem(q: GenQuestion): string {
+  return EXEMPLOS_POR_ITEM[q.item] ?? `o assunto do item ${q.item} (${q.titulo_topico}) aplicado num hino`;
+}
+
+const DIFICULDADE_NIVEL: Record<number, GenQuestion["dificuldade"]> = {
+  2: "media",
+  3: "dificil",
+};
+
+export function aplicarNivel(q: GenQuestion, nivel: 1 | 2 | 3, rng: Rng): GenQuestion {
+  if (nivel === 1) return { ...q, nivel: 1, assinatura: `${q.assinatura}||nivel1` };
+  const exemplo = exemploDoItem(q);
+  let enunciado: string;
+  let explicacao: string;
+  if (nivel === 2) {
+    const moldura = ri(rng, 0, 2);
+    enunciado =
+      moldura === 0
+        ? `Exemplo: ${exemplo}. Com esse exemplo em mente, responda: ${q.enunciado}`
+        : moldura === 1
+          ? `Observe o exemplo — ${exemplo}. Aplicando o que o exemplo mostra: ${q.enunciado}`
+          : `Numa aula, o instrutor mostrou este exemplo: ${exemplo}. A pergunta dele foi: ${q.enunciado}`;
+    explicacao = `Exemplo do item ${q.item}: ${exemplo}. ${q.explicacao_curta}`;
+  } else {
+    const moldura = ri(rng, 0, 2);
+    const errada = q.alternativas.find((_, i) => "ABCD"[i] !== q.resposta) ?? "";
+    enunciado =
+      moldura === 0 && errada
+        ? `Um candidato respondeu “${errada}” a esta pergunta — ${q.enunciado} A resposta dele está errada. Qual é a alternativa correta? (Exemplo para pensar: ${exemplo}.)`
+        : moldura === 1
+          ? `Em duas etapas: 1) identifique a regra do item ${q.item} (${q.titulo_topico}) — exemplo: ${exemplo}; 2) aplique a regra para responder: ${q.enunciado}`
+          : `Elabore com atenção: dois candidatos discordaram sobre o item ${q.item} (${q.titulo_topico}), usando como exemplo ${exemplo}. Para decidir quem está certo, responda: ${q.enunciado} Justifique no verso por que as outras alternativas não servem.`;
+    explicacao = `Item ${q.item} (exemplo: ${exemplo}). ${q.explicacao_curta}`;
+  }
+  return {
+    ...q,
+    nivel,
+    dificuldade: nivel === 3 ? "dificil" : q.dificuldade === "facil" ? (DIFICULDADE_NIVEL[2] as GenQuestion["dificuldade"]) : q.dificuldade,
+    enunciado,
+    explicacao_curta: explicacao,
+    assinatura: `${q.assinatura}||nivel${nivel}`,
+  };
+}
+
 // ================= BLUEPRINT 15 POR FASE =================
 export type BlueprintResult = {
   questoes: GenQuestion[];
@@ -1558,12 +1684,15 @@ export function gerarAvaliacaoFase(opts: {
   seed: number;
   total?: number; // padrão 15
   blocoHino?: number; // padrão 3
+  nivel?: NivelGeracao; // padrão "misto" (progressivo 1 → 2 → 3)
   evitar?: Set<string>; // assinaturas da geração anterior
 }): BlueprintResult {
   const total = opts.total ?? 15;
   const blocoHino = Math.min(opts.blocoHino ?? 3, total);
   const rng = makeRng(opts.seed);
-  const evitar = opts.evitar ?? new Set<string>();
+  const evitarBruto = opts.evitar ?? new Set<string>();
+  // Assinaturas guardadas carregam o nível (||nivelN); a comparação é pela base.
+  const evitar = new Set([...evitarBruto].map((a) => a.replace(/\|\|nivel[123]$/, "")));
   const usadas = new Set<string>();
   const questoes: GenQuestion[] = [];
   const avisos: string[] = [];
@@ -1652,7 +1781,19 @@ export function gerarAvaliacaoFase(opts: {
   if (questoes.length < total) {
     avisos.push(`Só consegui gerar ${questoes.length} de ${total} questões para a fase ${opts.fase} sem repetir a geração anterior.`);
   }
-  return { questoes, hinoNumero, avisos };
+  const nivel = opts.nivel ?? "misto";
+  const elaboradas = questoes.map((q, i) => {
+    const n: 1 | 2 | 3 =
+      nivel === "misto"
+        ? i < Math.ceil(questoes.length / 3)
+          ? 1
+          : i < Math.ceil((questoes.length * 2) / 3)
+            ? 2
+            : 3
+        : nivel;
+    return aplicarNivel(q, n, rng);
+  });
+  return { questoes: elaboradas, hinoNumero, avisos };
 }
 
 // Troca uma questão gerada por outra do mesmo molde (novo sorteio)
@@ -1661,18 +1802,23 @@ export function regenerarQuestao(q: GenQuestion, topics: TopicRef[], seed: numbe
   const molde = MOLDES.find((m) => m.id === q.molde);
   const ref = refDoItem(topics, q.fase, q.item);
   if (!ref) return null;
+  const nivel = (q.nivel === 2 || q.nivel === 3 ? q.nivel : 1) as 1 | 2 | 3;
   if (molde) {
     for (let i = 0; i < 60; i++) {
-      const nova = molde.gerar(rng, ref);
-      if (nova && !evitar.has(nova.assinatura)) return nova;
+      const base = molde.gerar(rng, ref);
+      if (!base) continue;
+      const nova = aplicarNivel(base, nivel, rng);
+      if (!evitar.has(nova.assinatura)) return nova;
     }
     return null;
   }
   const tipo = HINO_TIPOS.find((t) => t.id === q.molde);
   if (tipo) {
     for (let i = 0; i < 60; i++) {
-      const nova = tipo.gerar(rng, ref, pick(rng, HINO_LIST));
-      if (nova && !evitar.has(nova.assinatura)) return nova;
+      const base = tipo.gerar(rng, ref, pick(rng, HINO_LIST));
+      if (!base) continue;
+      const nova = aplicarNivel(base, nivel, rng);
+      if (!evitar.has(nova.assinatura)) return nova;
     }
   }
   return null;

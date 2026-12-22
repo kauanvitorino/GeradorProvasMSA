@@ -1,8 +1,16 @@
 // Versão GitHub Pages: sem servidor. Banco de questões e provas salvas
 // ficam no aparelho de quem usa (localStorage), semeados na primeira abertura
-// com as 78 questões de redação própria + índice de tópicos do MSA.
+// com as 78 questões de redação própria + índice de tópicos do MSA e os 317
+// exercícios importados do Caderno de Exercícios v2.4 (gabarito a conferir).
 import { SEED } from "./seed-data";
+import { CADERNO_317 } from "./caderno-seed";
 
+export type ImagemQuestao = {
+  arquivo: string;
+  largura: number;
+  altura: number;
+  alt: number | null;
+};
 export type Question = {
   id: string;
   periodo: number;
@@ -10,16 +18,25 @@ export type Question = {
   item: string;
   titulo_topico: string;
   pagina_ref: number;
-  tipo: "multipla_escolha" | "verdadeiro_falso" | "completar" | "dissertativa" | "pratica_pauta";
+  tipo:
+    | "multipla_escolha"
+    | "verdadeiro_falso"
+    | "completar"
+    | "dissertativa"
+    | "pratica_pauta"
+    | "pratica_oral"
+    | "pesquisa";
   dificuldade: "facil" | "media" | "dificil";
   enunciado: string;
   alternativas: string[] | null;
   resposta: string;
   explicacao_curta: string;
   conferir_gabarito: boolean;
-  modulo: "msa" | "instrutor";
+  modulo: "msa" | "instrutor" | "caderno";
   tema: string;
   fonte: string;
+  nivel: number;
+  imagens: ImagemQuestao[];
 };
 export type Topic = { periodo: number; fase: number; item: string; titulo: string; pagina: number };
 export type Exam = {
@@ -33,6 +50,7 @@ export type Exam = {
   updated_at: string;
 };
 export type State = { questions: Question[]; topics: Topic[]; exams: Exam[] };
+type StoredState = State & { seedFlags?: string[] };
 export type QuestionIn = Omit<Question, "id"> & { id: string | null };
 export type ExamIn = {
   id: number | null;
@@ -46,24 +64,58 @@ export type ExamIn = {
 
 const KEY = "gerador-provas-msa-v1";
 
-function seedState(): State {
+function seedQuestions(): Question[] {
   const seed = SEED as unknown as {
-    questoes: Array<Omit<Question, "modulo" | "tema" | "fonte">>;
-    topicos: Topic[];
+    questoes: Array<Omit<Question, "modulo" | "tema" | "fonte" | "nivel" | "imagens">>;
   };
+  return seed.questoes.map((q) => ({
+    ...q,
+    modulo: "msa" as const,
+    tema: "",
+    fonte: "",
+    nivel: 1,
+    imagens: [],
+  }));
+}
+
+function cadernoQuestions(): Question[] {
+  return CADERNO_317 as unknown as Question[];
+}
+
+function seedState(): StoredState {
+  const seed = SEED as unknown as { topicos: Topic[] };
   return {
-    questions: seed.questoes.map((q) => ({ ...q, modulo: "msa" as const, tema: "", fonte: "" })),
+    questions: [...seedQuestions(), ...cadernoQuestions()],
     topics: seed.topicos,
     exams: [],
+    seedFlags: ["caderno-317"],
   };
 }
 
-function load(): State {
+// Questões gravadas por versões anteriores podem não ter nivel/imagens.
+function normalize(q: Question): Question {
+  return {
+    ...q,
+    nivel: typeof q.nivel === "number" ? q.nivel : 1,
+    imagens: Array.isArray(q.imagens) ? q.imagens : [],
+  };
+}
+
+function load(): StoredState {
   try {
     const raw = localStorage.getItem(KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as State;
+      const parsed = JSON.parse(raw) as StoredState;
       if (Array.isArray(parsed.questions) && Array.isArray(parsed.topics) && Array.isArray(parsed.exams)) {
+        parsed.questions = parsed.questions.map(normalize);
+        // Importa os 317 uma única vez (flag): quem já usava o site ganha o
+        // banco novo sem perder edições/provas; excluir depois não ressuscita.
+        if (!parsed.seedFlags?.includes("caderno-317")) {
+          const existentes = new Set(parsed.questions.map((q) => q.id));
+          parsed.questions.push(...cadernoQuestions().filter((q) => !existentes.has(q.id)));
+          parsed.seedFlags = [...(parsed.seedFlags ?? []), "caderno-317"];
+          save(parsed);
+        }
         return parsed;
       }
     }
@@ -75,7 +127,7 @@ function load(): State {
   return state;
 }
 
-function save(state: State) {
+function save(state: StoredState) {
   try {
     localStorage.setItem(KEY, JSON.stringify(state));
   } catch {
@@ -83,8 +135,8 @@ function save(state: State) {
   }
 }
 
-let cache: State | null = null;
-function db(): State {
+let cache: StoredState | null = null;
+function db(): StoredState {
   if (!cache) cache = load();
   return cache;
 }

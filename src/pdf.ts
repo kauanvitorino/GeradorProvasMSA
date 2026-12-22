@@ -27,7 +27,12 @@ export type ExamQuestion = {
   modulo?: string;
   tema?: string;
   fonte?: string;
+  nivel?: number;
+  imagens?: { arquivo: string; largura: number; altura: number; alt: number | null }[];
 };
+
+// Bytes JPEG das imagens do caderno, pré-carregados pela tela (arquivo -> bytes).
+export type ImageBytes = Map<string, Uint8Array>;
 
 export type ExamMeta = {
   nome: string;
@@ -37,7 +42,7 @@ export type ExamMeta = {
   versao: "A" | "B";
 };
 
-const LETRAS = ["A", "B", "C", "D"];
+const LETRAS = ["A", "B", "C", "D", "E"];
 
 // Versão A: ordem montada, alternativas como estão no banco.
 // Versão B: questões e alternativas embaralhadas (semente fixa por prova,
@@ -66,13 +71,17 @@ export function versionQuestions(questions: ExamQuestion[], meta: ExamMeta): Exa
     return a;
   };
   return shuffle(questions).map((q) => {
-    if (q.tipo !== "multipla_escolha" || !q.alternativas || q.alternativas.length !== 4) return q;
+    if (q.tipo !== "multipla_escolha" || !q.alternativas || q.alternativas.length < 2) return q;
     const correctIdx = LETRAS.indexOf(q.resposta.trim().toUpperCase());
-    const order = shuffle([0, 1, 2, 3]);
+    const order = shuffle(q.alternativas.map((_, i) => i));
     return {
       ...q,
       alternativas: order.map((i) => q.alternativas?.[i] ?? ""),
-      resposta: LETRAS[order.indexOf(correctIdx)] ?? q.resposta,
+      // Sem gabarito conferido (resposta vazia) continua sem gabarito na versão B.
+      resposta: correctIdx >= 0 ? (LETRAS[order.indexOf(correctIdx)] ?? q.resposta) : q.resposta,
+      imagens: (q.imagens ?? []).map((im) =>
+        im.alt === null ? im : { ...im, alt: order.indexOf(im.alt) },
+      ),
     };
   });
 }
@@ -85,6 +94,9 @@ function sanitize(s: string): string {
     .replace(/−/g, "-")
     .replace(/≈/g, "~")
     .replace(/→/g, "->")
+    .replace(/¾/g, "3/4")
+    .replace(/¼/g, "1/4")
+    .replace(/•/g, "-")
     .replace(/[—–]/g, "-")
     .replace(/·/g, "-")
     .replace(/[“”]/g, '"')
@@ -126,7 +138,8 @@ type Op =
   | { kind: "rect"; x: number; y: number; w: number; h: number; fill: boolean }
   // Glifo Bravura: origem já em coordenadas do PDF, k = pontos por
   // unidade da fonte (y da fonte é para cima, o do PDF também).
-  | { kind: "glyph"; code: string; x: number; y: number; k: number };
+  | { kind: "glyph"; code: string; x: number; y: number; k: number }
+  | { kind: "image"; arquivo: string; x: number; y: number; w: number; h: number };
 
 const PAGE_W = 595;
 const PAGE_H = 842;
@@ -138,6 +151,7 @@ const BOTTOM = 56;
 class PdfWriter {
   pages: Op[][] = [[]];
   y = TOP;
+  constructor(private imageBytes: ImageBytes = new Map()) {}
 
   private ops(): Op[] {
     return this.pages[this.pages.length - 1] as Op[];
@@ -217,9 +231,58 @@ class PdfWriter {
     }
     this.y -= height + 4;
   }
+  // Imagem do caderno (JPEG embutido). Escala para caber na largura útil,
+  // sem esticar figura pequena além do necessário para ler.
+  image(img: { arquivo: string; largura: number; altura: number }, maxH = 230, indent = 18) {
+    if (!this.imageBytes.has(img.arquivo)) return;
+    const maxW = CONTENT_W - indent;
+    let w = Math.min(maxW, Math.max(28, img.largura * 0.45));
+    let h = (w * img.altura) / img.largura;
+    if (h > maxH) {
+      h = maxH;
+      w = (h * img.largura) / img.altura;
+    }
+    this.ensure(h + 10);
+    this.y -= h + 4;
+    this.ops().push({ kind: "image", arquivo: img.arquivo, x: MARGIN + indent, y: this.y, w, h });
+    this.y -= 4;
+  }
   build(): Blob {
     const objects: string[] = [];
     const pageIds: number[] = [];
+    // XObjects de imagem depois das páginas: id por arquivo usado.
+    const arquivosUsados = [
+      ...new Set(
+        this.pages.flatMap((ops) =>
+          ops.filter((o) => o.kind === "image").map((o) => (o as { arquivo: string }).arquivo),
+        ),
+      ),
+    ].filter((a) => this.imageBytes.has(a));
+    const imageId = new Map<string, number>();
+    const firstImageId = 5 + this.pages.length * 2;
+    arquivosUsados.forEach((arquivo, i) => {
+      const id = firstImageId + i;
+      imageId.set(arquivo, id);
+      const bytes = this.imageBytes.get(arquivo) as Uint8Array;
+      // Dimensões reais do JPEG (SOF0/SOF2) para o dicionário da imagem.
+      let iw = 1;
+      let ih = 1;
+      for (let j = 0; j + 9 < bytes.length; j++) {
+        if (bytes[j] === 0xff && (bytes[j + 1] === 0xc0 || bytes[j + 1] === 0xc2)) {
+          ih = ((bytes[j + 5] as number) << 8) | (bytes[j + 6] as number);
+          iw = ((bytes[j + 7] as number) << 8) | (bytes[j + 8] as number);
+          break;
+        }
+      }
+      const chars: string[] = new Array(bytes.length);
+      for (let j = 0; j < bytes.length; j++) {
+        chars[j] = String.fromCharCode(bytes[j] as number);
+      }
+      const bin = chars.join("");
+      objects[id] =
+        `<< /Type /XObject /Subtype /Image /Width ${iw} /Height ${ih} ` +
+        `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${bytes.length} >>\nstream\n${bin}\nendstream`;
+    });
     this.pages.forEach((ops, i) => {
       const contentId = 5 + i * 2;
       const pageId = contentId + 1;
@@ -261,6 +324,11 @@ class PdfWriter {
           stream += `h ${op.fill ? "f" : "S"}\n`;
         } else if (op.kind === "rect") {
           stream += `0 G 0 g 1.2 w ${op.x.toFixed(1)} ${op.y.toFixed(1)} ${op.w.toFixed(1)} ${op.h.toFixed(1)} re ${op.fill ? "f" : "S"}\n`;
+        } else if (op.kind === "image") {
+          const id = imageId.get(op.arquivo);
+          if (id) {
+            stream += `q ${op.w.toFixed(1)} 0 0 ${op.h.toFixed(1)} ${op.x.toFixed(1)} ${op.y.toFixed(1)} cm /Im${id} Do Q\n`;
+          }
         } else if (op.kind === "glyph") {
           const gx = (v: number) => (op.x + v * op.k).toFixed(2);
           const gy = (v: number) => (op.y + v * op.k).toFixed(2);
@@ -281,9 +349,12 @@ class PdfWriter {
       const footer = `Página ${i + 1} de ${this.pages.length}`;
       stream += `BT /F1 8.5 Tf ${PAGE_W - MARGIN - footer.length * 4.2} 34 Td (${sanitize(footer)}) Tj ET\n`;
       objects[contentId] = `<< /Length ${stream.length} >>\nstream\n${stream}endstream`;
+      const xobjects = arquivosUsados
+        .map((a) => `/Im${imageId.get(a)} ${imageId.get(a)} 0 R`)
+        .join(" ");
       objects[pageId] =
         `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] ` +
-        `/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentId} 0 R >>`;
+        `/Resources << /Font << /F1 3 0 R /F2 4 0 R >>${xobjects ? ` /XObject << ${xobjects} >>` : ""} >> /Contents ${contentId} 0 R >>`;
     });
     objects[1] = "<< /Type /Catalog /Pages 2 0 R >>";
     objects[2] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>`;
@@ -341,25 +412,34 @@ function header(w: PdfWriter, meta: ExamMeta, gabarito: boolean) {
   w.rule(0.25, 1, 12);
 }
 
-export function buildExamPdf(questions: ExamQuestion[], meta: ExamMeta): Blob {
+export function buildExamPdf(questions: ExamQuestion[], meta: ExamMeta, imageBytes: ImageBytes = new Map()): Blob {
   const qs = versionQuestions(questions, meta);
-  const w = new PdfWriter();
+  const w = new PdfWriter(imageBytes);
   header(w, meta, false);
   w.text("Responda com atenção. Nas questões de múltipla escolha, marque uma única alternativa.", 10, false, MARGIN, 10);
   qs.forEach((q, i) => {
     w.ensure(q.visual ? 200 : 90);
     w.text(`${i + 1}. ${q.enunciado}`, 11.5, true, MARGIN, 3);
     if (q.visual) w.visual(q.visual);
+    for (const img of q.imagens ?? []) {
+      if (img.alt === null) w.image(img);
+    }
     if (q.tipo === "multipla_escolha" && q.alternativas) {
       q.alternativas.forEach((alt, j) => {
         w.text(`${(LETRAS[j] ?? "").toLowerCase()}) ${alt}`, 11, false, MARGIN + 18, 1);
+        for (const img of q.imagens ?? []) {
+          if (img.alt === j) w.image(img, 90, 36);
+        }
       });
       w.y -= 8;
     } else if (q.tipo === "verdadeiro_falso") {
       w.text("(   ) Verdadeiro        (   ) Falso", 11, false, MARGIN + 18, 10);
     } else if (q.tipo === "completar") {
-      w.text("Resposta: ________________________________________", 11, false, MARGIN + 18, 10);
-    } else if (q.tipo === "dissertativa") {
+      if ((q.imagens ?? []).length > 0) w.answerLines(3);
+      else w.text("Resposta: ________________________________________", 11, false, MARGIN + 18, 10);
+    } else if (q.tipo === "pratica_oral") {
+      w.text("(Item prático oral: executar diante do instrutor.)", 10.5, false, MARGIN + 18, 10);
+    } else if (q.tipo === "pesquisa" || q.tipo === "dissertativa") {
       w.answerLines(4);
     } else if (q.tipo === "pratica_pauta") {
       w.pauta(2);
@@ -370,9 +450,9 @@ export function buildExamPdf(questions: ExamQuestion[], meta: ExamMeta): Blob {
   return w.build();
 }
 
-export function buildGabaritoPdf(questions: ExamQuestion[], meta: ExamMeta): Blob {
+export function buildGabaritoPdf(questions: ExamQuestion[], meta: ExamMeta, imageBytes: ImageBytes = new Map()): Blob {
   const qs = versionQuestions(questions, meta);
-  const w = new PdfWriter();
+  const w = new PdfWriter(imageBytes);
   header(w, meta, true);
   const conferir = qs.filter((q) => q.conferir_gabarito).length;
   if (conferir > 0) {
@@ -389,13 +469,24 @@ export function buildGabaritoPdf(questions: ExamQuestion[], meta: ExamMeta): Blo
     const ref =
       q.modulo === "instrutor"
         ? `Questão complementar preservada · item ${q.item} · ${q.titulo_topico}${q.fonte ? ` · ${q.fonte}` : ""}`
-        : `Fase ${q.fase} · item ${q.item} · ${q.titulo_topico} · pág. ${q.pagina_ref}`;
+        : q.modulo === "caderno"
+          ? `${q.fonte || "Caderno de Exercícios"}${q.fase ? ` · Fase ${q.fase} · item ${q.item}` : ""} · ${q.titulo_topico}`
+          : `Fase ${q.fase} · item ${q.item} · ${q.titulo_topico} · pág. ${q.pagina_ref}`;
     let resposta = q.resposta;
-    if (q.tipo === "multipla_escolha" && q.alternativas) {
+    if (!resposta.trim()) {
+      resposta = "A conferir - sem gabarito marcado no caderno; marque a certa em Editar no banco";
+    } else if (q.tipo === "multipla_escolha" && q.alternativas) {
       const idx = LETRAS.indexOf(q.resposta.trim().toUpperCase());
       resposta = `${q.resposta.trim().toUpperCase()}) ${q.alternativas[idx] ?? ""}`;
     }
     w.text(`${i + 1}. ${resposta}${q.conferir_gabarito ? "   [CONFERIR GABARITO]" : ""}`, 11.5, true, MARGIN, 1);
+    // Figura da alternativa correta, quando a alternativa é uma imagem.
+    if (q.tipo === "multipla_escolha" && q.resposta.trim()) {
+      const idx = LETRAS.indexOf(q.resposta.trim().toUpperCase());
+      for (const img of q.imagens ?? []) {
+        if (img.alt === idx) w.image(img, 90, 36);
+      }
+    }
     if (q.explicacao_curta) w.text(q.explicacao_curta, 10.5, false, MARGIN + 18, 1);
     w.text(ref, 9.5, false, MARGIN + 18, 9);
   });

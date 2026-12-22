@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type State } from "./api";
 import {
@@ -7,9 +7,12 @@ import {
   cobertura,
   TOTAL_MOLDES,
   TOTAL_HINOS_BLOCO,
+  NIVEL_LABEL,
   type GenQuestion,
+  type NivelGeracao,
   type VisualSpec,
 } from "./generator";
+import { CADERNO_IMAGENS } from "./caderno-imagens";
 import { MusicSymbol } from "./symbol";
 import { buildExamPdf, buildGabaritoPdf, type ExamMeta } from "./pdf";
 
@@ -48,7 +51,10 @@ const TIPO_LABEL: Record<string, string> = {
   completar: "Completar",
   dissertativa: "Dissertativa curta",
   pratica_pauta: "Prática na pauta",
+  pratica_oral: "Prática oral",
+  pesquisa: "Pesquisa",
 };
+const LETRAS = "ABCDE";
 const DIF_LABEL: Record<string, string> = { facil: "Fácil", media: "Média", dificil: "Difícil" };
 const PERIODO_FASES: Record<number, number[]> = {
   1: [1, 2, 3],
@@ -115,10 +121,98 @@ function RefLine({ q }: { q: Question }) {
       </p>
     );
   }
+  if (q.modulo === "caderno") {
+    return (
+      <p className="text-xs text-[var(--dim)]">
+        Caderno de Exercícios · {q.periodo}º período{q.tema ? ` · ${q.tema}` : ""}
+        {q.fase ? ` · Fase ${q.fase} · item ${q.item}` : ""} · {q.titulo_topico} · {TIPO_LABEL[q.tipo]}
+      </p>
+    );
+  }
   return (
     <p className="text-xs text-[var(--dim)]">
-      {q.periodo}º período · Fase {q.fase} · item {q.item} · {q.titulo_topico} · pág. {q.pagina_ref} ·{" "}
-      {TIPO_LABEL[q.tipo]} · {DIF_LABEL[q.dificuldade]}
+      {q.periodo}º período · Fase {q.fase} · item {q.item} · {q.titulo_topico}
+      {q.pagina_ref ? ` · pág. ${q.pagina_ref}` : ""} · {TIPO_LABEL[q.tipo]} · {DIF_LABEL[q.dificuldade]}
+    </p>
+  );
+}
+
+type ImagemQuestao = Question["imagens"][number];
+
+// Imagens do caderno (recortes de partitura/figuras) que viajam com o exercício.
+function ImagensEnunciado({ imagens, numero }: { imagens?: ImagemQuestao[]; numero?: number }) {
+  const doEnunciado = (imagens ?? []).filter((im) => im.alt === null);
+  if (doEnunciado.length === 0) return null;
+  return (
+    <div className="mt-2 space-y-2">
+      {doEnunciado.map((im, i) => {
+        const url = CADERNO_IMAGENS[im.arquivo];
+        if (!url) return null;
+        return (
+          <img
+            key={`${im.arquivo}-${i}`}
+            src={url}
+            alt={`Figura do exercício${numero ? ` ${numero}` : ""} (recorte do Caderno de Exercícios)`}
+            loading="lazy"
+            className="max-h-80 w-auto max-w-full rounded-md border border-[var(--border)] bg-white object-contain"
+            style={im.largura < 100 ? { width: im.largura * 2 } : undefined}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+function ImagensAlternativa({ imagens, alt }: { imagens?: ImagemQuestao[]; alt: number }) {
+  const daAlt = (imagens ?? []).filter((im) => im.alt === alt);
+  if (daAlt.length === 0) return null;
+  return (
+    <span className="mt-1 block space-y-1">
+      {daAlt.map((im, i) => {
+        const url = CADERNO_IMAGENS[im.arquivo];
+        if (!url) return null;
+        return (
+          <img
+            key={`${im.arquivo}-${i}`}
+            src={url}
+            alt={`Figura da alternativa ${"abcde"[alt]}`}
+            loading="lazy"
+            className="max-h-28 w-auto max-w-full rounded-md border border-[var(--border)] bg-white object-contain"
+          />
+        );
+      })}
+    </span>
+  );
+}
+
+function AlternativasLista({ q }: { q: Question }) {
+  if (q.tipo !== "multipla_escolha" || !q.alternativas) return null;
+  return (
+    <ul className="mt-1 space-y-0.5 text-sm">
+      {q.alternativas.map((alt, j) => (
+        <li key={j} className={q.resposta && q.resposta === LETRAS[j] ? "font-semibold text-[var(--ok)]" : ""}>
+          {"abcde"[j]}) {alt}
+          {q.resposta && q.resposta === LETRAS[j] ? " ✓" : ""}
+          <ImagensAlternativa imagens={q.imagens} alt={j} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function RespostaLinha({ q }: { q: Question }) {
+  if (q.tipo === "multipla_escolha") {
+    return q.resposta ? null : (
+      <p className="mt-1 text-sm font-medium text-[var(--warn)]">
+        Gabarito a conferir — o caderno não marca a certa. Marque em Editar no banco.
+      </p>
+    );
+  }
+  return q.resposta ? (
+    <p className="mt-1 text-sm text-[var(--ok)]">Resposta: {q.resposta}</p>
+  ) : (
+    <p className="mt-1 text-sm font-medium text-[var(--warn)]">
+      Gabarito a conferir — critério de correção ainda não registrado. Registre em Editar no banco.
     </p>
   );
 }
@@ -142,6 +236,8 @@ export function App() {
   const [fonte, setFonte] = useState<"geradas" | "banco" | "mistura">("geradas");
   const [qtdBanco, setQtdBanco] = useState(7);
   const [qtdTotal, setQtdTotal] = useState(15);
+  const [nivel, setNivel] = useState<NivelGeracao>("misto");
+  const [niveisLivre, setNiveisLivre] = useState<Set<number>>(new Set());
   const [ultimasAssinaturas, setUltimasAssinaturas] = useState<Set<string>>(new Set());
   const [ultimaFaseGerada, setUltimaFaseGerada] = useState<number | null>(null);
   const [hinoBloco, setHinoBloco] = useState<string | null>(null);
@@ -160,6 +256,12 @@ export function App() {
     blob: Blob;
     nomeArquivo: string;
   } | null>(null);
+  // Fluxo do PDF sempre com Voltar visível: gerando, erro e prévia.
+  // Sem isso, se a geração travava/falhava no aparelho, o instrutor
+  // ficava sem retorno e precisava sair do app.
+  const [pdfGerando, setPdfGerando] = useState<{ gabarito: boolean } | null>(null);
+  const [pdfErro, setPdfErro] = useState<{ gabarito: boolean; mensagem: string } | null>(null);
+  const pdfToken = useRef(0);
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["state"] });
 
@@ -177,6 +279,8 @@ export function App() {
           fonte,
           qtdBanco,
           qtdTotal,
+          nivel,
+          niveisLivre: [...niveisLivre],
           periodos: [...periodos],
           fases: [...fases],
           itens: [...itens],
@@ -208,9 +312,10 @@ export function App() {
           (fases.size === 0 || fases.has(q.fase)) &&
           (itens.size === 0 || itens.has(`${q.fase}:${q.item}`)) &&
           (tipos.size === 0 || tipos.has(q.tipo)) &&
-          (difs.size === 0 || difs.has(q.dificuldade)),
+          (difs.size === 0 || difs.has(q.dificuldade)) &&
+          (niveisLivre.size === 0 || niveisLivre.has(q.nivel)),
       ),
-    [questions, periodos, fases, itens, tipos, difs],
+    [questions, periodos, fases, itens, tipos, difs, niveisLivre],
   );
 
   const periodoDaFase = topics.find((t) => t.fase === faseSel)?.periodo ?? null;
@@ -243,7 +348,12 @@ export function App() {
     setErro("");
     const seed = Math.floor(Math.random() * 2_000_000_000) + 1;
     const evitar = ultimaFaseGerada === faseSel ? ultimasAssinaturas : new Set<string>();
-    const bancoFase = questions.filter((q) => q.modulo !== "instrutor" && q.fase === faseSel);
+    const bancoFase = questions.filter(
+      (q) =>
+        q.modulo !== "instrutor" &&
+        q.fase === faseSel &&
+        (nivel === "misto" || q.nivel === nivel),
+    );
     let resultado: ProvaQuestion[] = [];
     let avisoGeracao = "";
     let hino: string | null = null;
@@ -263,6 +373,7 @@ export function App() {
         seed,
         total: totalGeradas,
         blocoHino,
+        nivel,
         evitar,
       });
       hino = r.hinoNumero;
@@ -280,8 +391,8 @@ export function App() {
           : geradas;
       avisoGeracao =
         fonte === "mistura"
-          ? `Avaliação da fase ${faseSel}: ${geradas.length} geradas${hino ? ` (bloco de análise do hino nº ${hino})` : ""} + ${doBancoQs.length} do banco = ${resultado.length} questões.`
-          : `Avaliação da fase ${faseSel} gerada: ${resultado.length} questões${hino ? `, com bloco de análise do hino nº ${hino}` : ""}. Regenerar sorteia tudo de novo, sem repetir questão idêntica da geração anterior.`;
+          ? `Avaliação da fase ${faseSel} (${NIVEL_LABEL[String(nivel)]}): ${geradas.length} geradas${hino ? ` (bloco de análise do hino nº ${hino})` : ""} + ${doBancoQs.length} do banco = ${resultado.length} questões.`
+          : `Avaliação da fase ${faseSel} gerada (${NIVEL_LABEL[String(nivel)]}): ${resultado.length} questões${hino ? `, com bloco de análise do hino nº ${hino}` : ""}. Regenerar sorteia tudo de novo, sem repetir questão idêntica da geração anterior.`;
       if (r.avisos.length) avisoGeracao += " " + r.avisos.join(" ");
       if (fonte === "mistura" && bancoFase.length < qtdBanco)
         avisoGeracao += ` O banco só tinha ${bancoFase.length} questões da fase, então entraram mais geradas.`;
@@ -343,7 +454,12 @@ export function App() {
       return;
     }
     const used = new Set(selecionadas.map((q) => q.id));
-    const basePool = modo === "fase" ? questions.filter((q) => q.modulo !== "instrutor" && q.fase === faseSel) : pool;
+    const basePool =
+      modo === "fase"
+        ? questions.filter(
+            (q) => q.modulo !== "instrutor" && q.fase === faseSel && (nivel === "misto" || q.nivel === nivel),
+          )
+        : pool;
     const candidates = basePool.filter((q) => !used.has(q.id));
     if (candidates.length === 0) {
       setAviso("Não há outra questão no recorte para trocar. Amplie os filtros ou cadastre mais questões no banco.");
@@ -374,21 +490,71 @@ export function App() {
     };
   }
 
-  function gerarPdf(gabarito: boolean) {
-    const m = meta();
-    const blob = gabarito ? buildGabaritoPdf(selecionadas, m) : buildExamPdf(selecionadas, m);
-    if (pdfPreview) URL.revokeObjectURL(pdfPreview.url);
-    setPdfPreview({
-      url: URL.createObjectURL(blob),
-      titulo: gabarito ? `Gabarito · versão ${m.versao}` : `Prova · versão ${m.versao}`,
-      blob,
-      nomeArquivo: `${gabarito ? "gabarito" : "prova"}-${m.nome.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-versao-${m.versao.toLowerCase()}.pdf`,
-    });
-    setAviso(
-      gabarito
-        ? `Gabarito da versão ${m.versao} gerado em PDF A4.`
-        : `Prova versão ${m.versao} gerada em PDF A4, pronta para imprimir.`,
-    );
+  async function gerarPdf(gabarito: boolean) {
+    const token = ++pdfToken.current;
+    setPdfErro(null);
+    setPdfGerando({ gabarito });
+    try {
+      const m = meta();
+      // Pré-carrega os bytes JPEG das imagens do caderno para embutir no PDF,
+      // com timeout: imagem que não vem não trava a geração (PDF sai sem ela).
+      const imageBytes = new Map<string, Uint8Array>();
+      const arquivos = [...new Set(selecionadas.flatMap((q) => (q.imagens ?? []).map((im) => im.arquivo)))];
+      await Promise.all(
+        arquivos.map(async (arquivo) => {
+          const url = CADERNO_IMAGENS[arquivo];
+          if (!url) return;
+          try {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 8000);
+            try {
+              const resp = await fetch(url, { signal: ctrl.signal });
+              if (resp.ok) imageBytes.set(arquivo, new Uint8Array(await resp.arrayBuffer()));
+            } finally {
+              clearTimeout(timer);
+            }
+          } catch {
+            /* imagem indisponível: PDF sai sem ela, questão continua legível */
+          }
+        }),
+      );
+      // Instrutor tocou Voltar enquanto gerava: descarta o resultado.
+      if (pdfToken.current !== token) return;
+      const blob = gabarito
+        ? buildGabaritoPdf(selecionadas, m, imageBytes)
+        : buildExamPdf(selecionadas, m, imageBytes);
+      if (!blob || blob.size === 0) throw new Error("PDF vazio");
+      if (pdfPreview) URL.revokeObjectURL(pdfPreview.url);
+      setPdfPreview({
+        url: URL.createObjectURL(blob),
+        titulo: gabarito ? `Gabarito · versão ${m.versao}` : `Prova · versão ${m.versao}`,
+        blob,
+        nomeArquivo: `${gabarito ? "gabarito" : "prova"}-${m.nome.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-versao-${m.versao.toLowerCase()}.pdf`,
+      });
+      setAviso(
+        gabarito
+          ? `Gabarito da versão ${m.versao} gerado em PDF A4.`
+          : `Prova versão ${m.versao} gerada em PDF A4, pronta para imprimir.`,
+      );
+    } catch {
+      if (pdfToken.current !== token) return;
+      setPdfErro({
+        gabarito,
+        mensagem:
+          "Não consegui gerar o PDF agora. Toque em Voltar para retornar à prova (nada foi perdido) ou tente gerar de novo.",
+      });
+    } finally {
+      if (pdfToken.current === token) setPdfGerando(null);
+    }
+  }
+
+  // Voltar do fluxo de PDF (gerando, erro ou prévia): sempre retorna
+  // à montagem da prova, sem fechar o app e sem perder as questões.
+  function voltarPdf() {
+    pdfToken.current++;
+    setPdfGerando(null);
+    setPdfErro(null);
+    fecharPdf();
   }
 
   function baixarPdf() {
@@ -445,6 +611,8 @@ export function App() {
       if (cfg.fonte === "geradas" || cfg.fonte === "banco" || cfg.fonte === "mistura") setFonte(cfg.fonte);
       if (typeof cfg.qtdBanco === "number") setQtdBanco(cfg.qtdBanco);
       if (typeof cfg.qtdTotal === "number") setQtdTotal(Math.max(1, Math.min(60, cfg.qtdTotal)));
+      if (cfg.nivel === 1 || cfg.nivel === 2 || cfg.nivel === 3 || cfg.nivel === "misto") setNivel(cfg.nivel);
+      setNiveisLivre(numSet(cfg.niveisLivre));
     } catch {
       /* filtros antigos ilegíveis: mantém os atuais */
     }
@@ -573,22 +741,6 @@ export function App() {
                       }}
                       className="w-20 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base"
                     />
-                    <div className="flex flex-wrap gap-1.5" role="group" aria-label="Quantidades rápidas">
-                      {[5, 10, 15, 20, 30].map((n) => (
-                        <button
-                          key={n}
-                          type="button"
-                          aria-pressed={qtdTotal === n}
-                          className={chipClass(qtdTotal === n)}
-                          onClick={() => {
-                            setQtdTotal(n);
-                            setQtdBanco((atual) => Math.max(1, Math.min(atual, Math.max(1, n - (n >= 10 ? 3 : n >= 6 ? 2 : n >= 3 ? 1 : 0)))));
-                          }}
-                        >
-                          {n}
-                        </button>
-                      ))}
-                    </div>
                   </div>
                 </div>
                 <div>
@@ -611,6 +763,37 @@ export function App() {
                       </div>
                     ))}
                   </div>
+                </div>
+                <div>
+                  <span className={labelClass}>Nível das questões geradas</span>
+                  <div className="flex flex-wrap gap-2" role="group" aria-label="Nível das questões geradas">
+                    {(
+                      [
+                        ["misto", "Misto 1 → 2 → 3"],
+                        [1, "Nível 1 · MSA"],
+                        [2, "Nível 2 · exemplo"],
+                        [3, "Nível 3 · elaboração"],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <button
+                        key={String(key)}
+                        type="button"
+                        aria-pressed={nivel === key}
+                        className={chipClass(nivel === key)}
+                        onClick={() => setNivel(key)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="mt-1.5 text-sm text-[var(--dim)]">
+                    Nível 1: o que está no MSA, pergunta direta. Nível 2: coloca um exemplo do item
+                    antes da pergunta. Nível 3: elaboração com exemplo (erro de candidato,
+                    duas etapas ou justificativa). No misto, a prova sobe de nível do começo ao fim.
+                    {fonte !== "geradas"
+                      ? " Questões do banco entram só no nível escolhido (as do caderno são nível 1)."
+                      : ""}
+                  </p>
                 </div>
                 <div>
                   <span className={labelClass}>Fonte das questões</span>
@@ -651,13 +834,13 @@ export function App() {
                       <span className="text-sm text-[var(--dim)]">
                         {qtdTotal - Math.min(qtdBanco, maxBancoMistura)} geradas
                         {blocoHino > 0 ? ` (inclui bloco de ${blocoHino} do hino)` : ""} · banco da fase {faseSel}:{" "}
-                        {questions.filter((q) => q.modulo !== "instrutor" && q.fase === faseSel).length} questões
+                        {questions.filter((q) => q.modulo !== "instrutor" && q.fase === faseSel && (nivel === "misto" || q.nivel === nivel)).length} questões
                       </span>
                     </div>
                   )}
                   {fonte === "banco" && (
                     <p className="mt-2 text-sm text-[var(--dim)]">
-                      Banco da fase {faseSel}: {questions.filter((q) => q.modulo !== "instrutor" && q.fase === faseSel).length}{" "}
+                      Banco da fase {faseSel}: {questions.filter((q) => q.modulo !== "instrutor" && q.fase === faseSel && (nivel === "misto" || q.nivel === nivel)).length}{" "}
                       questões (você pediu {qtdTotal}).
                     </p>
                   )}
@@ -783,7 +966,7 @@ export function App() {
               </div>
             </details>
 
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-4 sm:grid-cols-3">
               <div>
                 <span className={labelClass}>Tipos de questão</span>
                 <div className="flex flex-wrap gap-2">
@@ -799,6 +982,25 @@ export function App() {
                     </button>
                   ))}
                 </div>
+              </div>
+              <div>
+                <span className={labelClass}>Nível</span>
+                <div className="flex flex-wrap gap-2">
+                  {[1, 2, 3].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      aria-pressed={niveisLivre.has(n)}
+                      className={chipClass(niveisLivre.has(n))}
+                      onClick={() => setNiveisLivre(toggle(niveisLivre, n))}
+                    >
+                      Nível {n}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-1 text-xs text-[var(--dim)]">
+                  Banco e caderno são nível 1 até você reclassificar em Editar.
+                </p>
               </div>
               <div>
                 <span className={labelClass}>Dificuldade</span>
@@ -883,23 +1085,13 @@ export function App() {
                       <div className="flex items-start gap-2">
                         <span className="font-serif text-lg font-bold">{i + 1}.</span>
                         <div className="min-w-0 flex-1">
-                          <p className="font-serif text-base">{q.enunciado}</p>
+                          <p className="whitespace-pre-line font-serif text-base">{q.enunciado}</p>
                           {q.visual && (
                             <MusicSymbol spec={q.visual} label={`Símbolo musical da questão ${i + 1}`} />
                           )}
-                          {q.tipo === "multipla_escolha" && q.alternativas && (
-                            <ul className="mt-1 space-y-0.5 text-sm">
-                              {q.alternativas.map((alt, j) => (
-                                <li key={j} className={q.resposta === "ABCD"[j] ? "font-semibold text-[var(--ok)]" : ""}>
-                                  {"abcd"[j]}) {alt}
-                                  {q.resposta === "ABCD"[j] ? " ✓" : ""}
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                          {q.tipo !== "multipla_escolha" && (
-                            <p className="mt-1 text-sm text-[var(--ok)]">Resposta: {q.resposta}</p>
-                          )}
+                          <ImagensEnunciado imagens={q.imagens} numero={i + 1} />
+                          <AlternativasLista q={q} />
+                          <RespostaLinha q={q} />
                           {q.explicacao_curta && (
                             <p className="mt-1 text-sm text-[var(--dim)]">Gabarito comentado: {q.explicacao_curta}</p>
                           )}
@@ -918,6 +1110,11 @@ export function App() {
                             {q.modulo === "instrutor" && (
                               <span className="inline-block rounded bg-[var(--warn-bg)] px-1.5 py-0.5 text-xs font-bold text-[var(--warn)]">
                                 Complementar preservada
+                              </span>
+                            )}
+                            {q.modulo === "caderno" && (
+                              <span className="inline-block rounded bg-[var(--accent)] px-1.5 py-0.5 text-xs font-bold text-[var(--on-accent)]">
+                                Caderno
                               </span>
                             )}
                             {q.conferir_gabarito && <ConferirBadge />}
@@ -967,7 +1164,8 @@ export function App() {
                       .map((q) => (
                         <li key={q.id} className="flex items-start gap-2 border-t border-[var(--border)] pt-2">
                           <div className="min-w-0 flex-1">
-                            <p className="text-sm">{q.enunciado}</p>
+                            <p className="whitespace-pre-line text-sm">{q.enunciado}</p>
+                            <ImagensEnunciado imagens={q.imagens} />
                             <RefLine q={q} />
                           </div>
                           <button
@@ -1065,7 +1263,7 @@ export function App() {
       </main>
 
       {tab === "montar" && selecionadas.length > 0 && (
-        <div className="fixed inset-x-0 bottom-0 border-t border-[var(--border)] bg-[var(--surface)] pb-4">
+        <div className="fixed inset-x-0 bottom-0 border-t border-[var(--border)] bg-[var(--surface)] pb-safe">
           <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2 px-4 py-3">
             <div className="flex overflow-hidden rounded-lg border border-[var(--border)]" role="group" aria-label="Versão da prova">
               {(["A", "B"] as const).map((v) => (
@@ -1082,10 +1280,10 @@ export function App() {
                 </button>
               ))}
             </div>
-            <button type="button" className={`${btnPrimary} flex-1`} onClick={() => gerarPdf(false)}>
+            <button type="button" className={`${btnPrimary} flex-1`} onClick={() => void gerarPdf(false)}>
               PDF da prova
             </button>
-            <button type="button" className={`${btnGhost} flex-1 py-2.5 font-semibold`} onClick={() => gerarPdf(true)}>
+            <button type="button" className={`${btnGhost} flex-1 py-2.5 font-semibold`} onClick={() => void gerarPdf(true)}>
               PDF do gabarito
             </button>
             <p className="w-full text-xs text-[var(--dim)]">
@@ -1106,19 +1304,98 @@ export function App() {
         >
           <SafeAreaTopScrim backgroundColor="var(--bg)" />
           <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2 px-4 py-3">
-            <h2 className="flex-1 font-serif text-lg font-bold">{pdfPreview.titulo}</h2>
+            <button
+              type="button"
+              className={`${btnPrimary} px-5 py-3 text-base`}
+              onClick={voltarPdf}
+              aria-label="Voltar para a prova"
+            >
+              ← Voltar
+            </button>
+            <h2 className="order-3 w-full min-w-0 font-serif text-lg font-bold sm:order-none sm:w-auto sm:flex-1">
+              {pdfPreview.titulo}
+            </h2>
             <button type="button" className={`${btnGhost} font-semibold`} onClick={baixarPdf}>
               Baixar PDF
             </button>
             <button type="button" className={`${btnGhost} font-semibold`} onClick={() => void compartilharPdf()}>
               Compartilhar
             </button>
-            <button type="button" className={`${btnGhost} font-semibold`} onClick={fecharPdf}>
-              Fechar
-            </button>
           </div>
-          <div className="mx-auto w-full max-w-3xl flex-1 overflow-hidden px-4 pb-4">
+          <div className="mx-auto w-full max-w-3xl flex-1 overflow-hidden px-4 pb-safe">
             <iframe src={pdfPreview.url} title={`PDF ${pdfPreview.titulo}`} className="h-full w-full border-0" />
+          </div>
+          <div className="border-t border-[var(--border)] bg-[var(--surface)] pb-safe">
+            <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 py-3">
+              <button
+                type="button"
+                className={`${btnPrimary} flex-1 py-3 text-base`}
+                onClick={voltarPdf}
+                aria-label="Voltar para a prova"
+              >
+                ← Voltar para a prova
+              </button>
+              <button type="button" className={`${btnGhost} flex-1 py-3 font-semibold`} onClick={baixarPdf}>
+                Baixar PDF
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {(pdfGerando || pdfErro) && !pdfPreview && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={pdfErro ? "Erro ao gerar o PDF" : "Gerando o PDF"}
+          className="fixed inset-0 z-50 flex flex-col bg-[var(--bg)]"
+        >
+          <SafeAreaTopScrim backgroundColor="var(--bg)" />
+          <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 py-3">
+            <button
+              type="button"
+              className={`${btnPrimary} px-5 py-3 text-base`}
+              onClick={voltarPdf}
+              aria-label="Voltar para a prova"
+            >
+              ← Voltar
+            </button>
+            <h2 className="min-w-0 flex-1 font-serif text-lg font-bold">
+              {pdfErro ? "PDF não gerado" : "Gerando PDF…"}
+            </h2>
+          </div>
+          <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
+            {pdfErro ? (
+              <>
+                <p role="alert" className="max-w-md text-base">
+                  {pdfErro.mensagem}
+                </p>
+                <button
+                  type="button"
+                  className={`${btnPrimary} w-full max-w-sm py-3 text-base`}
+                  onClick={() => void gerarPdf(pdfErro.gabarito)}
+                >
+                  Tentar gerar de novo
+                </button>
+              </>
+            ) : (
+              <p className="max-w-md text-base text-[var(--dim)]" role="status">
+                Montando o PDF {pdfGerando?.gabarito ? "do gabarito" : "da prova"}… Se demorar, toque em
+                Voltar: a prova continua montada, nada se perde.
+              </p>
+            )}
+          </div>
+          <div className="border-t border-[var(--border)] bg-[var(--surface)] pb-safe">
+            <div className="mx-auto w-full max-w-3xl px-4 py-3">
+              <button
+                type="button"
+                className={`${btnPrimary} w-full py-3 text-base`}
+                onClick={voltarPdf}
+                aria-label="Voltar para a prova"
+              >
+                ← Voltar para a prova
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1330,6 +1607,9 @@ function Banco({
   const [busca, setBusca] = useState("");
   const [periodoFiltro, setPeriodoFiltro] = useState(0);
   const [tipoFiltro, setTipoFiltro] = useState("");
+  const [origemFiltro, setOrigemFiltro] = useState("");
+  const [soConferir, setSoConferir] = useState(false);
+  const [limite, setLimite] = useState(60);
   const [editing, setEditing] = useState<Question | "nova" | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [erro, setErro] = useState("");
@@ -1347,12 +1627,15 @@ function Banco({
     (q) =>
       (periodoFiltro === 0 || q.periodo === periodoFiltro) &&
       (!tipoFiltro || q.tipo === tipoFiltro) &&
+      (!origemFiltro || q.modulo === origemFiltro) &&
+      (!soConferir || q.conferir_gabarito) &&
       (!busca.trim() ||
-        `${q.enunciado} ${q.titulo_topico} ${q.item}`.toLowerCase().includes(busca.trim().toLowerCase())),
+        `${q.enunciado} ${q.titulo_topico} ${q.item} ${q.tema}`.toLowerCase().includes(busca.trim().toLowerCase())),
   );
   const conferirTotal = questions.filter((q) => q.conferir_gabarito).length;
-  const msaTotal = questions.filter((q) => q.modulo !== "instrutor").length;
-  const preservadasTotal = questions.length - msaTotal;
+  const cadernoTotal = questions.filter((q) => q.modulo === "caderno").length;
+  const msaTotal = questions.filter((q) => q.modulo === "msa").length;
+  const preservadasTotal = questions.filter((q) => q.modulo === "instrutor").length;
 
   if (editing) {
     return (
@@ -1377,13 +1660,14 @@ function Banco({
         </button>
       </div>
       <p className="text-sm text-[var(--dim)]">
-        {msaTotal} questões do MSA
+        {msaTotal} questões do banco MSA · {cadernoTotal} exercícios do Caderno de Exercícios v2.4
+        (com imagens, gabarito a conferir)
         {preservadasTotal > 0
           ? ` · ${preservadasTotal} ${preservadasTotal === 1 ? "complementar preservada" : "complementares preservadas"} fora do sorteio`
           : ""}{" "}
         · {conferirTotal} marcadas para conferir o gabarito. Editar o banco não altera provas já salvas.
       </p>
-      <div className="grid gap-2 sm:grid-cols-3">
+      <div className="grid gap-2 sm:grid-cols-4">
         <div>
           <label htmlFor="busca-banco" className={labelClass}>
             Buscar
@@ -1391,7 +1675,7 @@ function Banco({
           <input
             id="busca-banco"
             value={busca}
-            onChange={(e) => setBusca(e.target.value)}
+            onChange={(e) => { setBusca(e.target.value); setLimite(60); }}
             placeholder="enunciado, tópico, item…"
             className={inputClass}
           />
@@ -1403,7 +1687,7 @@ function Banco({
           <select
             id="filtro-periodo"
             value={periodoFiltro}
-            onChange={(e) => setPeriodoFiltro(Number(e.target.value))}
+            onChange={(e) => { setPeriodoFiltro(Number(e.target.value)); setLimite(60); }}
             className={inputClass}
           >
             <option value={0}>Todos</option>
@@ -1421,7 +1705,7 @@ function Banco({
           <select
             id="filtro-tipo"
             value={tipoFiltro}
-            onChange={(e) => setTipoFiltro(e.target.value)}
+            onChange={(e) => { setTipoFiltro(e.target.value); setLimite(60); }}
             className={inputClass}
           >
             <option value="">Todos</option>
@@ -1432,32 +1716,53 @@ function Banco({
             ))}
           </select>
         </div>
+        <div>
+          <label htmlFor="filtro-origem" className={labelClass}>
+            Origem
+          </label>
+          <select
+            id="filtro-origem"
+            value={origemFiltro}
+            onChange={(e) => {
+              setOrigemFiltro(e.target.value);
+              setLimite(60);
+            }}
+            className={inputClass}
+          >
+            <option value="">Todas</option>
+            <option value="msa">Banco MSA</option>
+            <option value="caderno">Caderno de Exercícios</option>
+            <option value="instrutor">Complementar preservada</option>
+          </select>
+        </div>
       </div>
+      <label className="flex items-center gap-2 rounded-lg bg-[var(--warn-bg)] px-3 py-2.5 text-sm font-medium">
+        <input
+          type="checkbox"
+          checked={soConferir}
+          onChange={(e) => {
+            setSoConferir(e.target.checked);
+            setLimite(60);
+          }}
+          className="h-5 w-5"
+        />
+        Só gabarito a conferir ({conferirTotal}) — fila para marcar a certa em Editar
+      </label>
       {erro && (
         <p role="alert" className="rounded-lg bg-[var(--warn-bg)] px-3 py-2 text-sm font-medium text-[var(--danger)]">
           {erro}
         </p>
       )}
       <p className="text-sm text-[var(--dim)]">
-        Mostrando {filtered.length} de {questions.length}
+        Mostrando {Math.min(limite, filtered.length)} de {filtered.length} (banco com {questions.length})
       </p>
       <ul className="space-y-3">
-        {filtered.map((q) => (
+        {filtered.slice(0, limite).map((q) => (
           <li key={q.id} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
-            <p className="font-serif text-base">{q.enunciado}</p>
-            {q.tipo === "multipla_escolha" && q.alternativas && (
-              <ul className="mt-1 space-y-0.5 text-sm">
-                {q.alternativas.map((alt, j) => (
-                  <li key={j} className={q.resposta === "ABCD"[j] ? "font-semibold text-[var(--ok)]" : ""}>
-                    {"abcd"[j]}) {alt}
-                    {q.resposta === "ABCD"[j] ? " ✓" : ""}
-                  </li>
-                ))}
-              </ul>
-            )}
-            {q.tipo !== "multipla_escolha" && (
-              <p className="mt-1 text-sm text-[var(--ok)]">Resposta: {q.resposta}</p>
-            )}
+            <p className="whitespace-pre-line font-serif text-base">{q.enunciado}</p>
+            <ImagensEnunciado imagens={q.imagens} />
+            <AlternativasLista q={q} />
+            <RespostaLinha q={q} />
             {q.explicacao_curta && <p className="mt-1 text-sm text-[var(--dim)]">{q.explicacao_curta}</p>}
             <div className="mt-1.5 flex flex-wrap items-center gap-2">
               <RefLine q={q} />
@@ -1466,11 +1771,21 @@ function Banco({
                   Complementar preservada
                 </span>
               )}
+              {q.modulo === "caderno" && (
+                <span className="inline-block rounded bg-[var(--accent)] px-1.5 py-0.5 text-xs font-bold text-[var(--on-accent)]">
+                  Caderno
+                </span>
+              )}
+              {q.nivel ? (
+                <span className="inline-block rounded border border-[var(--border)] px-1.5 py-0.5 text-xs font-bold">
+                  Nível {q.nivel}
+                </span>
+              ) : null}
               {q.conferir_gabarito && <ConferirBadge />}
             </div>
             <div className="mt-2 flex flex-wrap gap-1.5">
               <button type="button" className={btnGhost} onClick={() => setEditing(q)}>
-                Editar
+                {q.conferir_gabarito && !q.resposta ? "Editar e marcar gabarito" : "Editar"}
               </button>
               {confirmDelete === q.id ? (
                 <>
@@ -1500,6 +1815,11 @@ function Banco({
           </li>
         )}
       </ul>
+      {filtered.length > limite && (
+        <button type="button" className={`${btnGhost} w-full py-2.5 font-semibold`} onClick={() => setLimite(limite + 60)}>
+          Mostrar mais 60 (faltam {filtered.length - limite})
+        </button>
+      )}
     </section>
   );
 }
@@ -1525,9 +1845,10 @@ function QuestionForm({
   const [dificuldade, setDificuldade] = useState(initial?.dificuldade ?? "media");
   const [enunciado, setEnunciado] = useState(initial?.enunciado ?? "");
   const [alternativas, setAlternativas] = useState<string[]>(
-    initial?.alternativas && initial.alternativas.length === 4 ? [...initial.alternativas] : ["", "", "", ""],
+    initial?.alternativas && initial.alternativas.length >= 2 ? [...initial.alternativas] : ["", "", "", ""],
   );
   const [resposta, setResposta] = useState(initial?.resposta ?? "A");
+  const [nivelQ, setNivelQ] = useState(initial?.nivel ?? 1);
   const [explicacao, setExplicacao] = useState(initial?.explicacao_curta ?? "");
   const [conferir, setConferir] = useState(initial?.conferir_gabarito ?? false);
   const [erro, setErro] = useState("");
@@ -1551,6 +1872,8 @@ function QuestionForm({
         modulo: initial?.modulo ?? "msa",
         tema: initial?.tema ?? "",
         fonte: initial?.fonte ?? "",
+        nivel: nivelQ,
+        imagens: initial?.imagens ?? [],
       }),
     onSuccess: onSaved,
     onError: (e) => setErro(`Não consegui salvar: ${e instanceof Error ? e.message : String(e)}`),
@@ -1571,8 +1894,9 @@ function QuestionForm({
     if (!titulo.trim()) return setErro("Informe o título do tópico (ou escolha um item do índice).");
     if (!item.trim()) return setErro("Informe o item (ex.: 2.4).");
     if (tipo === "multipla_escolha" && alternativas.some((a) => !a.trim()))
-      return setErro("Preencha as 4 alternativas.");
-    if (!resposta.trim()) return setErro("Informe a resposta/gabarito.");
+      return setErro(`Preencha as ${alternativas.length} alternativas.`);
+    if (!resposta.trim() && !conferir)
+      return setErro("Informe a resposta/gabarito — ou marque “conferir gabarito” para deixar a conferir.");
     setErro("");
     save.mutate();
   }
@@ -1586,7 +1910,17 @@ function QuestionForm({
           Questão complementar preservada · item {initial.item} · {initial.fonte}
         </p>
       )}
-      {initial?.modulo !== "instrutor" && (
+      {initial?.modulo === "caderno" && (
+        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm">
+          <p className="font-medium">{initial.fonte}</p>
+          <p className="text-[var(--dim)]">
+            Importado sem gabarito: marque a alternativa certa (ou registre o critério) e desmarque
+            “conferir gabarito” quando conferir.
+          </p>
+          <ImagensEnunciado imagens={initial.imagens} />
+        </div>
+      )}
+      {initial?.modulo !== "instrutor" && fase > 0 && (
       <div>
         <label htmlFor="topico-indice" className={labelClass}>
           Item do índice do MSA (preenche período, fase, tópico e página)
@@ -1628,7 +1962,7 @@ function QuestionForm({
             {...FIELDS.saveQuestion.fase}
             id="q-fase"
             value={fase}
-            onChange={(e) => setFase(Math.max(1, Math.min(16, Number(e.target.value) || 1)))}
+            onChange={(e) => setFase(Math.max(0, Math.min(16, Number(e.target.value) || 0)))}
             className={inputClass}
           />
         </div>
@@ -1660,7 +1994,7 @@ function QuestionForm({
         <input {...FIELDS.saveQuestion.titulo_topico} id="q-titulo" value={titulo} onChange={(e) => setTitulo(e.target.value)} className={inputClass} />
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-3 sm:grid-cols-3">
         <div>
           <label htmlFor="q-tipo" className={labelClass}>
             Tipo
@@ -1671,7 +2005,7 @@ function QuestionForm({
             onChange={(e) => {
               const t = e.target.value as Question["tipo"];
               setTipo(t);
-              if (t === "multipla_escolha" && !"ABCD".includes(resposta)) setResposta("A");
+              if (t === "multipla_escolha" && resposta && !LETRAS.includes(resposta)) setResposta("A");
               if (t === "verdadeiro_falso" && !["Verdadeiro", "Falso"].includes(resposta)) setResposta("Verdadeiro");
             }}
             className={inputClass}
@@ -1700,6 +2034,21 @@ function QuestionForm({
             ))}
           </select>
         </div>
+        <div>
+          <label htmlFor="q-nivel" className={labelClass}>
+            Nível
+          </label>
+          <select
+            id="q-nivel"
+            value={nivelQ}
+            onChange={(e) => setNivelQ(Number(e.target.value))}
+            className={inputClass}
+          >
+            <option value={1}>Nível 1 · direto do MSA</option>
+            <option value={2}>Nível 2 · com exemplo</option>
+            <option value={3}>Nível 3 · elaboração</option>
+          </select>
+        </div>
       </div>
 
       <div>
@@ -1721,20 +2070,42 @@ function QuestionForm({
 
       {tipo === "multipla_escolha" && (
         <div className="space-y-2">
-          <span className={labelClass}>Alternativas</span>
+          <span className={labelClass}>Alternativas ({alternativas.length})</span>
           {alternativas.map((alt, j) => (
-            <div key={j} className="flex items-center gap-2">
-              <span className="w-6 font-bold">{"abcd"[j]})</span>
-              <input
-                aria-label={`Alternativa ${"abcd"[j]}`}
-                value={alt}
-                onChange={(e) =>
-                  setAlternativas(alternativas.map((a, k) => (k === j ? e.target.value : a)))
-                }
-                className={inputClass}
-              />
+            <div key={j}>
+              <div className="flex items-center gap-2">
+                <span className="w-6 font-bold">{"abcde"[j]})</span>
+                <input
+                  aria-label={`Alternativa ${"abcde"[j]}`}
+                  value={alt}
+                  onChange={(e) =>
+                    setAlternativas(alternativas.map((a, k) => (k === j ? e.target.value : a)))
+                  }
+                  className={inputClass}
+                />
+                {alternativas.length > 2 && (
+                  <button
+                    type="button"
+                    className={btnGhost}
+                    aria-label={`Remover alternativa ${"abcde"[j]}`}
+                    onClick={() => setAlternativas(alternativas.filter((_, k) => k !== j))}
+                  >
+                    −
+                  </button>
+                )}
+              </div>
+              {initial && <ImagensAlternativa imagens={initial.imagens} alt={j} />}
             </div>
           ))}
+          {alternativas.length < 5 && (
+            <button
+              type="button"
+              className={btnGhost}
+              onClick={() => setAlternativas([...alternativas, ""])}
+            >
+              + Adicionar alternativa
+            </button>
+          )}
         </div>
       )}
 
@@ -1748,9 +2119,10 @@ function QuestionForm({
         </label>
         {tipo === "multipla_escolha" ? (
           <select id="q-resposta" value={resposta} onChange={(e) => setResposta(e.target.value)} className={inputClass}>
-            {["A", "B", "C", "D"].map((l) => (
-              <option key={l} value={l}>
-                {l.toLowerCase()}) {alternativas["ABCD".indexOf(l)] || "…"}
+            <option value="">Ainda não conferida (gabarito a conferir)</option>
+            {alternativas.map((alt, j) => (
+              <option key={j} value={LETRAS[j]}>
+                {"abcde"[j]}) {alt || "…"}
               </option>
             ))}
           </select>

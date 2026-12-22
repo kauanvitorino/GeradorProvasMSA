@@ -1548,12 +1548,13 @@ const HINO_TIPOS: HinoTipo[] = [
 // nível 3 = elaboração com exemplo (erro de candidato, duas etapas,
 // justificativa). O molde gera a questão-base (nível 1) e esta camada elabora
 // por cima sem mudar alternativas nem gabarito.
-export type NivelGeracao = 1 | 2 | 3 | "misto";
+// Sem "misto": o instrutor marca um ou mais níveis (1, 2 e/ou 3) e as
+// questões geradas se distribuem pelos níveis marcados, em ordem crescente.
+export type NivelGeracao = 1 | 2 | 3;
 export const NIVEL_LABEL: Record<string, string> = {
-  "1": "Nível 1 · direto do MSA",
-  "2": "Nível 2 · com exemplo",
-  "3": "Nível 3 · elaboração",
-  misto: "Misto · 1 → 2 → 3",
+  "1": "Nível 1 · só MSA, direto",
+  "2": "Nível 2 · MSA + banco, com exemplo",
+  "3": "Nível 3 · MSA + banco, elaboração",
 };
 
 const EXEMPLOS_POR_ITEM: Record<string, string> = {
@@ -1684,7 +1685,7 @@ export function gerarAvaliacaoFase(opts: {
   seed: number;
   total?: number; // padrão 15
   blocoHino?: number; // padrão 3
-  nivel?: NivelGeracao; // padrão "misto" (progressivo 1 → 2 → 3)
+  niveis?: NivelGeracao[]; // níveis marcados (padrão 1, 2 e 3); distribui em ordem
   evitar?: Set<string>; // assinaturas da geração anterior
 }): BlueprintResult {
   const total = opts.total ?? 15;
@@ -1781,17 +1782,16 @@ export function gerarAvaliacaoFase(opts: {
   if (questoes.length < total) {
     avisos.push(`Só consegui gerar ${questoes.length} de ${total} questões para a fase ${opts.fase} sem repetir a geração anterior.`);
   }
-  const nivel = opts.nivel ?? "misto";
+  const niveis: NivelGeracao[] = [...new Set(opts.niveis ?? ([1, 2, 3] as NivelGeracao[]))].sort(
+    (a, b) => a - b,
+  );
+  const niveisValidos: NivelGeracao[] = niveis.length ? niveis : [1];
   const elaboradas = questoes.map((q, i) => {
-    const n: 1 | 2 | 3 =
-      nivel === "misto"
-        ? i < Math.ceil(questoes.length / 3)
-          ? 1
-          : i < Math.ceil((questoes.length * 2) / 3)
-            ? 2
-            : 3
-        : nivel;
-    return aplicarNivel(q, n, rng);
+    const idx = Math.min(
+      niveisValidos.length - 1,
+      Math.floor((i * niveisValidos.length) / Math.max(1, questoes.length)),
+    );
+    return aplicarNivel(q, niveisValidos[idx] ?? 1, rng);
   });
   return { questoes: elaboradas, hinoNumero, avisos };
 }

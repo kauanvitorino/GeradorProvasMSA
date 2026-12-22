@@ -4,7 +4,7 @@ Gerador de provas do MSA (Método Simplificado de Aprendizagem Musical):
 banco de 395 questões (78 de redação própria + 317 exercícios importados do
 Caderno de Exercícios das Aulas do MSA v2.4, com imagens e gabarito a conferir),
 gerador de avaliação por fase com quantidade definida pelo instrutor (1–60,
-padrão 15, campo digitável) e nível 1/2/3/Misto, provas salvas, PDF da prova
+padrão 15, campo digitável) e níveis 1/2/3 multi-selecionáveis, fases multi-selecionáveis, provas salvas, PDF da prova
 e do gabarito e calculadora de nota.
 
 **Site (GitHub Pages):** https://kauanvitorino.github.io/GeradorProvasMSA/

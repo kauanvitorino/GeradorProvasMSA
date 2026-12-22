@@ -7,7 +7,6 @@ import {
   cobertura,
   TOTAL_MOLDES,
   TOTAL_HINOS_BLOCO,
-  NIVEL_LABEL,
   type GenQuestion,
   type NivelGeracao,
   type VisualSpec,
@@ -16,7 +15,6 @@ import { CADERNO_IMAGENS } from "./caderno-imagens";
 import { MusicSymbol } from "./symbol";
 import { buildExamPdf, buildGabaritoPdf, type ExamMeta } from "./pdf";
 
-// Atributos de formulário (antes vinham do SDK do Space).
 const FIELDS = {
   saveExam: { nome: { name: "nome", maxLength: 160 }, turma: { name: "turma", maxLength: 120 } },
   saveQuestion: {
@@ -64,6 +62,31 @@ const PERIODO_FASES: Record<number, number[]> = {
 };
 const TIPOS = Object.keys(TIPO_LABEL);
 const DIFS = Object.keys(DIF_LABEL);
+
+function periodoDaFaseNum(fase: number): number | null {
+  for (const [per, fases] of Object.entries(PERIODO_FASES)) {
+    if (fases.includes(fase)) return Number(per);
+  }
+  return null;
+}
+
+// "1", "1 e 2", "1, 2 e 3"
+function listaPT(nums: number[]): string {
+  if (nums.length <= 1) return nums.join("");
+  return `${nums.slice(0, -1).join(", ")} e ${nums[nums.length - 1]}`;
+}
+
+function nomeAvaliacaoFases(fasesOrd: number[]): string {
+  if (fasesOrd.length === 1) return `Avaliação da Fase ${fasesOrd[0]} - MSA`;
+  const contiguas = fasesOrd.every((f, i) => i === 0 || f === (fasesOrd[i - 1] ?? 0) + 1);
+  if (contiguas && fasesOrd.length > 2)
+    return `Avaliação das Fases ${fasesOrd[0]} a ${fasesOrd[fasesOrd.length - 1]} - MSA`;
+  return `Avaliação das Fases ${listaPT(fasesOrd)} - MSA`;
+}
+
+function niveisLabel(niveisOrd: number[]): string {
+  return niveisOrd.length === 1 ? `nível ${niveisOrd[0]}` : `níveis ${listaPT(niveisOrd)}`;
+}
 
 function toggle<T>(set: Set<T>, value: T): Set<T> {
   const next = new Set(set);
@@ -230,16 +253,19 @@ export function App() {
   const [difs, setDifs] = useState<Set<string>>(new Set());
   const [quantidade, setQuantidade] = useState(10);
   const [selecionadas, setSelecionadas] = useState<ProvaQuestion[]>([]);
-  // Gerador por fase (quantidade definida pelo instrutor, padrão 15)
+  // Gerador por fases (quantidade definida pelo instrutor, padrão 15).
+  // Fases, níveis e fonte são multi-seleção: avaliação final/semestral
+  // marca várias fases; sem "misto", marca-se um ou mais níveis.
+  // Nível 1 é só MSA; níveis 2 e 3 trazem o banco junto (fonte ajustável).
   const [modo, setModo] = useState<"fase" | "livre">("fase");
-  const [faseSel, setFaseSel] = useState(1);
-  const [fonte, setFonte] = useState<"geradas" | "banco" | "mistura">("geradas");
+  const [fasesSel, setFasesSel] = useState<Set<number>>(new Set([1]));
+  const [fontes, setFontes] = useState<Set<string>>(new Set(["msa", "banco"]));
   const [qtdBanco, setQtdBanco] = useState(7);
   const [qtdTotal, setQtdTotal] = useState(15);
-  const [nivel, setNivel] = useState<NivelGeracao>("misto");
+  const [niveis, setNiveis] = useState<Set<number>>(new Set([1, 2, 3]));
   const [niveisLivre, setNiveisLivre] = useState<Set<number>>(new Set());
   const [ultimasAssinaturas, setUltimasAssinaturas] = useState<Set<string>>(new Set());
-  const [ultimaFaseGerada, setUltimaFaseGerada] = useState<number | null>(null);
+  const [ultimaSelecaoGerada, setUltimaSelecaoGerada] = useState<string | null>(null);
   const [hinoBloco, setHinoBloco] = useState<string | null>(null);
   const [nome, setNome] = useState("");
   const [turma, setTurma] = useState("");
@@ -275,11 +301,11 @@ export function App() {
         data: data || null,
         config: JSON.stringify({
           modo,
-          faseSel,
-          fonte,
+          fasesAvaliacao: [...fasesSel],
+          fontesAvaliacao: [...fontes],
           qtdBanco,
           qtdTotal,
-          nivel,
+          niveisAvaliacao: [...niveis],
           niveisLivre: [...niveisLivre],
           periodos: [...periodos],
           fases: [...fases],
@@ -318,10 +344,14 @@ export function App() {
     [questions, periodos, fases, itens, tipos, difs, niveisLivre],
   );
 
-  const periodoDaFase = topics.find((t) => t.fase === faseSel)?.periodo ?? null;
+  const fasesOrd = [...fasesSel].sort((a, b) => a - b);
+  const niveisOrd = [...niveis].sort((a, b) => a - b);
+  const periodosDasFases = [...new Set(fasesOrd.map(periodoDaFaseNum).filter((p): p is number => p !== null))];
   const periodoProva: number | null =
     modo === "fase"
-      ? periodoDaFase
+      ? periodosDasFases.length === 1
+        ? (periodosDasFases[0] ?? null)
+        : null
       : periodos.size === 1
       ? ([...periodos][0] ?? null)
       : selecionadas.length > 0 && selecionadas.every((q) => q.periodo === selecionadas[0]?.periodo)
@@ -333,6 +363,12 @@ export function App() {
   // de 10+, 2 nas de 6 a 9, 1 nas de 3 a 5, nenhum nas de 1 ou 2.
   const blocoHino = qtdTotal >= 10 ? 3 : qtdTotal >= 6 ? 2 : qtdTotal >= 3 ? 1 : 0;
   const maxBancoMistura = Math.max(1, qtdTotal - blocoHino);
+  // Banco das fases marcadas: questão nível 1 (MSA/caderno) sempre pode
+  // entrar; reclassificada para 2/3 só entra se o nível estiver marcado.
+  const bancoAvaliacao = questions.filter(
+    (q) => q.modulo !== "instrutor" && fasesSel.has(q.fase) && (q.nivel === 1 || niveis.has(q.nivel)),
+  );
+  const podeGerar = fasesSel.size > 0 && niveis.size > 0 && fontes.size > 0;
 
   const fasesDisponiveis = useMemo(() => {
     const base = periodos.size === 0 ? [1, 2, 3, 4] : [...periodos];
@@ -346,67 +382,118 @@ export function App() {
 
   function gerarAvaliacao(regenerar: boolean) {
     setErro("");
-    const seed = Math.floor(Math.random() * 2_000_000_000) + 1;
-    const evitar = ultimaFaseGerada === faseSel ? ultimasAssinaturas : new Set<string>();
-    const bancoFase = questions.filter(
-      (q) =>
-        q.modulo !== "instrutor" &&
-        q.fase === faseSel &&
-        (nivel === "misto" || q.nivel === nivel),
-    );
-    let resultado: ProvaQuestion[] = [];
-    let avisoGeracao = "";
-    let hino: string | null = null;
-
-    if (fonte === "banco") {
-      resultado = shuffle(bancoFase).slice(0, qtdTotal);
-      avisoGeracao =
-        bancoFase.length < qtdTotal
-          ? `O banco tem só ${bancoFase.length} ${bancoFase.length === 1 ? "questão" : "questões"} da fase ${faseSel}, menos que as ${qtdTotal} pedidas. Use “Só geradas” ou “Mistura” para completar.`
-          : `${qtdTotal} questões sorteadas do banco da fase ${faseSel} (${bancoFase.length} disponíveis).`;
-    } else {
-      const doBanco = fonte === "mistura" ? Math.min(qtdBanco, bancoFase.length, maxBancoMistura) : 0;
-      const totalGeradas = qtdTotal - doBanco;
-      const r = gerarAvaliacaoFase({
-        fase: faseSel,
-        topics,
-        seed,
-        total: totalGeradas,
-        blocoHino,
-        nivel,
-        evitar,
-      });
-      hino = r.hinoNumero;
-      const geradas: ProvaQuestion[] = r.questoes.map((q: GenQuestion) => ({ ...q }));
-      const doBancoQs: ProvaQuestion[] = shuffle(bancoFase).slice(0, doBanco);
-      resultado =
-        fonte === "mistura"
-          ? [
-              ...shuffle([
-                ...geradas.filter((q) => q.origem !== "hino"),
-                ...doBancoQs,
-              ]),
-              ...geradas.filter((q) => q.origem === "hino"),
-            ]
-          : geradas;
-      avisoGeracao =
-        fonte === "mistura"
-          ? `Avaliação da fase ${faseSel} (${NIVEL_LABEL[String(nivel)]}): ${geradas.length} geradas${hino ? ` (bloco de análise do hino nº ${hino})` : ""} + ${doBancoQs.length} do banco = ${resultado.length} questões.`
-          : `Avaliação da fase ${faseSel} gerada (${NIVEL_LABEL[String(nivel)]}): ${resultado.length} questões${hino ? `, com bloco de análise do hino nº ${hino}` : ""}. Regenerar sorteia tudo de novo, sem repetir questão idêntica da geração anterior.`;
-      if (r.avisos.length) avisoGeracao += " " + r.avisos.join(" ");
-      if (fonte === "mistura" && bancoFase.length < qtdBanco)
-        avisoGeracao += ` O banco só tinha ${bancoFase.length} questões da fase, então entraram mais geradas.`;
+    if (!podeGerar) {
+      setAviso("Marque pelo menos uma fase, um nível e uma fonte para gerar a avaliação.");
+      return;
     }
+    const querMsa = fontes.has("msa");
+    const querBanco = fontes.has("banco");
+    const selecaoKey = fasesOrd.join(",");
+    const evitarBase = ultimaSelecaoGerada === selecaoKey ? ultimasAssinaturas : new Set<string>();
+
+    // Quantas vêm do banco: só banco = tudo; MSA+banco = o campo
+    // "Questões do banco"; só MSA = nenhuma.
+    const doBanco = !querBanco
+      ? 0
+      : querMsa
+        ? Math.min(qtdBanco, bancoAvaliacao.length, maxBancoMistura)
+        : Math.min(qtdTotal, bancoAvaliacao.length);
+    const totalGeradas = querMsa ? qtdTotal - doBanco : 0;
+
+    // Banco sorteado em rodízio pelas fases marcadas, para a avaliação
+    // final/semestral cobrir todas as fases, não só as com mais questões.
+    const filasBanco = new Map<number, ProvaQuestion[]>(
+      fasesOrd.map((f) => [f, shuffle(bancoAvaliacao.filter((q) => q.fase === f))]),
+    );
+    const doBancoQs: ProvaQuestion[] = [];
+    while (doBancoQs.length < doBanco) {
+      let avancou = false;
+      for (const f of fasesOrd) {
+        if (doBancoQs.length >= doBanco) break;
+        const fila = filasBanco.get(f) ?? [];
+        const proxima = fila.shift();
+        if (proxima) {
+          doBancoQs.push(proxima);
+          avancou = true;
+        }
+      }
+      if (!avancou) break;
+    }
+
+    // Geradas distribuídas o mais igual possível pelas fases marcadas;
+    // o bloco de hino vai uma vez só, na fase mais avançada com geradas.
+    const geradasPorFase = new Map<number, ProvaQuestion[]>();
+    const avisosGerador: string[] = [];
+    let hino: string | null = null;
+    if (totalGeradas > 0) {
+      const base = Math.floor(totalGeradas / fasesOrd.length);
+      const resto = totalGeradas % fasesOrd.length;
+      const cotas = fasesOrd.map((f, i) => ({ fase: f, cota: base + (i < resto ? 1 : 0) }));
+      const faseHino = [...cotas].reverse().find((c) => c.cota > 0)?.fase ?? null;
+      const evitar = new Set(evitarBase);
+      for (const { fase, cota } of cotas) {
+        if (cota === 0) continue;
+        const r = gerarAvaliacaoFase({
+          fase,
+          topics,
+          seed: Math.floor(Math.random() * 2_000_000_000) + 1,
+          total: cota,
+          blocoHino: fase === faseHino ? Math.min(blocoHino, cota) : 0,
+          niveis: niveisOrd as NivelGeracao[],
+          evitar,
+        });
+        const qs: ProvaQuestion[] = r.questoes.map((q: GenQuestion) => ({ ...q }));
+        geradasPorFase.set(fase, qs);
+        for (const q of qs) if (q.assinatura) evitar.add(q.assinatura);
+        if (r.hinoNumero) hino = r.hinoNumero;
+        avisosGerador.push(...r.avisos);
+      }
+    }
+    const geradas = fasesOrd.flatMap((f) => geradasPorFase.get(f) ?? []);
+    const geradasSemHino = geradas.filter((q) => q.origem !== "hino");
+    const geradasHino = geradas.filter((q) => q.origem === "hino");
+
+    // Uma fase só com MSA+banco: mistura embaralhada, como antes.
+    // Várias fases: agrupado por fase (geradas + banco da fase), hino no fim.
+    const resultado: ProvaQuestion[] =
+      querMsa && querBanco && fasesOrd.length === 1
+        ? [...shuffle([...geradasSemHino, ...doBancoQs]), ...geradasHino]
+        : [
+            ...fasesOrd.flatMap((f) => [
+              ...(geradasPorFase.get(f) ?? []).filter((q) => q.origem !== "hino"),
+              ...doBancoQs.filter((q) => q.fase === f),
+            ]),
+            ...geradasHino,
+          ];
+
+    const fasesTxt =
+      fasesOrd.length === 1 ? `da fase ${fasesOrd[0]}` : `das fases ${listaPT(fasesOrd)}`;
+    let avisoGeracao: string;
+    if (!querMsa) {
+      avisoGeracao =
+        bancoAvaliacao.length < qtdTotal
+          ? `O banco tem só ${bancoAvaliacao.length} ${bancoAvaliacao.length === 1 ? "questão" : "questões"} ${fasesTxt}, menos que as ${qtdTotal} pedidas. Marque também a fonte MSA para completar com geradas.`
+          : `${resultado.length} questões sorteadas do banco ${fasesTxt} (${bancoAvaliacao.length} disponíveis).`;
+    } else if (querBanco) {
+      avisoGeracao = `Avaliação ${fasesTxt} (${niveisLabel(niveisOrd)}): ${geradas.length} geradas${hino ? ` (bloco de análise do hino nº ${hino})` : ""} + ${doBancoQs.length} do banco = ${resultado.length} questões.`;
+      if (bancoAvaliacao.length < qtdBanco)
+        avisoGeracao += ` O banco só tinha ${bancoAvaliacao.length} questões ${fasesTxt}, então entraram mais geradas.`;
+    } else {
+      avisoGeracao = `Avaliação ${fasesTxt} gerada (${niveisLabel(niveisOrd)}): ${resultado.length} questões${hino ? `, com bloco de análise do hino nº ${hino}` : ""}. Regenerar sorteia tudo de novo, sem repetir questão idêntica da geração anterior.`;
+    }
+    if (avisosGerador.length) avisoGeracao += " " + avisosGerador.join(" ");
+    if (fasesOrd.length > qtdTotal)
+      avisoGeracao += ` São ${fasesOrd.length} fases para ${qtdTotal} questões: nem toda fase entra; aumente a quantidade para cobrir todas.`;
 
     setSelecionadas(resultado);
     setHinoBloco(hino);
     setUltimasAssinaturas(new Set(resultado.map((q) => q.assinatura ?? q.id)));
-    setUltimaFaseGerada(faseSel);
+    setUltimaSelecaoGerada(selecaoKey);
     if (!regenerar) {
       setExamId(null);
-      setNome(`Avaliação da Fase ${faseSel} - MSA`);
+      setNome(nomeAvaliacaoFases(fasesOrd));
     } else if (!nome.trim()) {
-      setNome(`Avaliação da Fase ${faseSel} - MSA`);
+      setNome(nomeAvaliacaoFases(fasesOrd));
     }
     setAviso(avisoGeracao);
   }
@@ -454,12 +541,7 @@ export function App() {
       return;
     }
     const used = new Set(selecionadas.map((q) => q.id));
-    const basePool =
-      modo === "fase"
-        ? questions.filter(
-            (q) => q.modulo !== "instrutor" && q.fase === faseSel && (nivel === "misto" || q.nivel === nivel),
-          )
-        : pool;
+    const basePool = modo === "fase" ? bancoAvaliacao : pool;
     const candidates = basePool.filter((q) => !used.has(q.id));
     if (candidates.length === 0) {
       setAviso("Não há outra questão no recorte para trocar. Amplie os filtros ou cadastre mais questões no banco.");
@@ -607,11 +689,22 @@ export function App() {
       setDifs(strSet(cfg.difs));
       if (typeof cfg.quantidade === "number") setQuantidade(cfg.quantidade);
       if (cfg.modo === "fase" || cfg.modo === "livre") setModo(cfg.modo);
-      if (typeof cfg.faseSel === "number") setFaseSel(cfg.faseSel);
-      if (cfg.fonte === "geradas" || cfg.fonte === "banco" || cfg.fonte === "mistura") setFonte(cfg.fonte);
+      // Seleção atual (multi) e, para provas salvas antes, a antiga
+      // (uma fase, uma fonte, um nível ou "misto" = 1, 2 e 3 marcados).
+      const fasesAval = numSet(cfg.fasesAvaliacao);
+      if (fasesAval.size > 0) setFasesSel(fasesAval);
+      else if (typeof cfg.faseSel === "number") setFasesSel(new Set([cfg.faseSel]));
+      const fontesAval = strSet(cfg.fontesAvaliacao);
+      if (fontesAval.size > 0) setFontes(fontesAval);
+      else if (cfg.fonte === "geradas") setFontes(new Set(["msa"]));
+      else if (cfg.fonte === "banco") setFontes(new Set(["banco"]));
+      else if (cfg.fonte === "mistura") setFontes(new Set(["msa", "banco"]));
       if (typeof cfg.qtdBanco === "number") setQtdBanco(cfg.qtdBanco);
       if (typeof cfg.qtdTotal === "number") setQtdTotal(Math.max(1, Math.min(60, cfg.qtdTotal)));
-      if (cfg.nivel === 1 || cfg.nivel === 2 || cfg.nivel === 3 || cfg.nivel === "misto") setNivel(cfg.nivel);
+      const niveisAval = numSet(cfg.niveisAvaliacao);
+      if (niveisAval.size > 0) setNiveis(niveisAval);
+      else if (cfg.nivel === 1 || cfg.nivel === 2 || cfg.nivel === 3) setNiveis(new Set([cfg.nivel]));
+      else if (cfg.nivel === "misto") setNiveis(new Set([1, 2, 3]));
       setNiveisLivre(numSet(cfg.niveisLivre));
     } catch {
       /* filtros antigos ilegíveis: mantém os atuais */
@@ -692,7 +785,7 @@ export function App() {
             <div className="flex overflow-hidden rounded-lg border border-[var(--border)]" role="group" aria-label="Modo de montagem">
               {(
                 [
-                  ["fase", `Avaliação por fase (${qtdTotal})`],
+                  ["fase", `Avaliação por fases (${qtdTotal})`],
                   ["livre", "Livre (banco)"],
                 ] as const
               ).map(([key, label]) => (
@@ -714,14 +807,16 @@ export function App() {
               <div className="space-y-4">
                 <div>
                   <h2 className="font-serif text-xl font-bold">
-                    Avaliação da fase · {qtdTotal} {qtdTotal === 1 ? "questão" : "questões"}
+                    Avaliação · {qtdTotal} {qtdTotal === 1 ? "questão" : "questões"}
                   </h2>
                   <p className="mt-1 text-sm text-[var(--dim)]">
+                    Marque uma ou mais fases, níveis e fontes — avaliação final ou semestral é só
+                    marcar várias fases. As questões se distribuem pelas fases marcadas
                     {blocoHino > 0
-                      ? `${qtdTotal - blocoHino} questões da fase distribuídas pelos itens (calculáveis, conceituais e visuais) + bloco de ${blocoHino} de análise de um hino sorteado da base dos 486. `
-                      : `Questões da fase distribuídas pelos itens (calculáveis, conceituais e visuais), sem bloco de hino nesse tamanho. `}
-                    Gabarito comentado com referência de página. {TOTAL_MOLDES} moldes geradores; bloco
-                    de hino usa {TOTAL_HINOS_BLOCO} hinos com dados conferidos.
+                      ? `, com bloco de ${blocoHino} de análise de um hino sorteado da base dos 486`
+                      : ", sem bloco de hino nesse tamanho"}
+                    . Gabarito comentado com referência de página. {TOTAL_MOLDES} moldes geradores;
+                    bloco de hino usa {TOTAL_HINOS_BLOCO} hinos com dados conferidos.
                   </p>
                   <div className="mt-3 flex flex-wrap items-center gap-3">
                     <label htmlFor="qtd-total" className="text-sm font-semibold">
@@ -744,8 +839,29 @@ export function App() {
                   </div>
                 </div>
                 <div>
-                  <span className={labelClass}>Fase do MSA</span>
-                  <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={labelClass}>Fases do MSA</span>
+                    <button
+                      type="button"
+                      className="mb-1 text-xs font-semibold text-[var(--accent)] underline"
+                      onClick={() => setFasesSel(new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]))}
+                    >
+                      Todas
+                    </button>
+                    <button
+                      type="button"
+                      className="mb-1 text-xs font-semibold text-[var(--accent)] underline"
+                      onClick={() => setFasesSel(new Set())}
+                    >
+                      Limpar
+                    </button>
+                    {fasesSel.size > 0 && (
+                      <span className="mb-1 text-xs text-[var(--dim)]">
+                        {fasesSel.size} {fasesSel.size === 1 ? "fase marcada" : "fases marcadas"}
+                      </span>
+                    )}
+                  </div>
+                  <div className="space-y-2" role="group" aria-label="Fases do MSA">
                     {[1, 2, 3, 4].map((per) => (
                       <div key={per} className="flex flex-wrap items-center gap-1.5">
                         <span className="w-20 text-xs font-bold text-[var(--dim)]">{per}º período</span>
@@ -753,9 +869,9 @@ export function App() {
                           <button
                             key={f}
                             type="button"
-                            aria-pressed={faseSel === f}
-                            className={chipClass(faseSel === f)}
-                            onClick={() => setFaseSel(f)}
+                            aria-pressed={fasesSel.has(f)}
+                            className={chipClass(fasesSel.has(f))}
+                            onClick={() => setFasesSel(toggle(fasesSel, f))}
                           >
                             Fase {f}
                           </button>
@@ -765,65 +881,70 @@ export function App() {
                   </div>
                 </div>
                 <div>
-                  <span className={labelClass}>Nível das questões geradas</span>
-                  <div className="flex flex-wrap gap-2" role="group" aria-label="Nível das questões geradas">
+                  <span className={labelClass}>Níveis das questões</span>
+                  <div className="flex flex-wrap gap-2" role="group" aria-label="Níveis das questões">
                     {(
                       [
-                        ["misto", "Misto 1 → 2 → 3"],
-                        [1, "Nível 1 · MSA"],
-                        [2, "Nível 2 · exemplo"],
-                        [3, "Nível 3 · elaboração"],
+                        [1, "Nível 1", "Só MSA: pergunta direta do conteúdo do MSA"],
+                        [2, "Nível 2", "MSA + banco, com exemplo nas questões geradas"],
+                        [3, "Nível 3", "MSA + banco, com elaboração nas questões geradas"],
                       ] as const
-                    ).map(([key, label]) => (
+                    ).map(([n, label, dica]) => (
                       <button
-                        key={String(key)}
+                        key={n}
                         type="button"
-                        aria-pressed={nivel === key}
-                        className={chipClass(nivel === key)}
-                        onClick={() => setNivel(key)}
+                        title={dica}
+                        aria-label={`${label} — ${dica}`}
+                        aria-pressed={niveis.has(n)}
+                        className={chipClass(niveis.has(n))}
+                        onClick={() => {
+                          const novos = toggle(niveis, n);
+                          setNiveis(novos);
+                          // O nível define a fonte: só nível 1 é só MSA;
+                          // com 2 ou 3 o banco entra junto (dá pra desmarcar).
+                          if (novos.size === 1 && novos.has(1)) setFontes(new Set(["msa"]));
+                          else if (novos.has(2) || novos.has(3))
+                            setFontes((atual) => new Set([...atual, "msa", "banco"]));
+                        }}
                       >
                         {label}
                       </button>
                     ))}
                   </div>
                   <p className="mt-1.5 text-sm text-[var(--dim)]">
-                    Nível 1: o que está no MSA, pergunta direta. Nível 2: coloca um exemplo do item
-                    antes da pergunta. Nível 3: elaboração com exemplo (erro de candidato,
-                    duas etapas ou justificativa). No misto, a prova sobe de nível do começo ao fim.
-                    {fonte !== "geradas"
-                      ? " Questões do banco entram só no nível escolhido (as do caderno são nível 1)."
-                      : ""}
+                    Pode marcar mais de um nível. Nível 1 é só MSA; 2 e 3 trazem o banco junto.
                   </p>
                 </div>
                 <div>
-                  <span className={labelClass}>Fonte das questões</span>
+                  <span className={labelClass}>Fonte</span>
                   <div className="flex flex-wrap gap-2" role="group" aria-label="Fonte das questões">
                     {(
                       [
-                        ["geradas", "Só geradas"],
-                        ["mistura", "Mistura com o banco"],
-                        ["banco", "Só banco"],
+                        ["msa", "MSA", "Questões geradas do conteúdo do MSA"],
+                        ["banco", "Banco", "Questões do banco (MSA + Caderno de Exercícios)"],
                       ] as const
-                    ).map(([key, label]) => (
+                    ).map(([key, label, dica]) => (
                       <button
                         key={key}
                         type="button"
-                        aria-pressed={fonte === key}
-                        className={chipClass(fonte === key)}
-                        onClick={() => setFonte(key)}
+                        title={dica}
+                        aria-label={`Fonte ${label} — ${dica}`}
+                        aria-pressed={fontes.has(key)}
+                        className={chipClass(fontes.has(key))}
+                        onClick={() => setFontes(toggle(fontes, key))}
                       >
                         {label}
                       </button>
                     ))}
                   </div>
-                  {fonte === "mistura" && (
-                    <div className="mt-3 flex items-center gap-3">
+                  {fontes.has("msa") && fontes.has("banco") && (
+                    <div className="mt-3 flex flex-wrap items-center gap-3">
                       <label htmlFor="qtd-banco" className="text-sm font-medium">
                         Questões do banco (de {qtdTotal}):
                       </label>
                       <input
                         id="qtd-banco"
-                        aria-label="Questões do banco na mistura"
+                        aria-label="Questões do banco"
                         type="number"
                         min={1}
                         max={maxBancoMistura}
@@ -833,44 +954,68 @@ export function App() {
                       />
                       <span className="text-sm text-[var(--dim)]">
                         {qtdTotal - Math.min(qtdBanco, maxBancoMistura)} geradas
-                        {blocoHino > 0 ? ` (inclui bloco de ${blocoHino} do hino)` : ""} · banco da fase {faseSel}:{" "}
-                        {questions.filter((q) => q.modulo !== "instrutor" && q.fase === faseSel && (nivel === "misto" || q.nivel === nivel)).length} questões
+                        {blocoHino > 0 ? ` (inclui bloco de ${blocoHino} do hino)` : ""} · banco das
+                        fases marcadas: {bancoAvaliacao.length} questões
                       </span>
                     </div>
                   )}
-                  {fonte === "banco" && (
+                  {fontes.has("banco") && !fontes.has("msa") && (
                     <p className="mt-2 text-sm text-[var(--dim)]">
-                      Banco da fase {faseSel}: {questions.filter((q) => q.modulo !== "instrutor" && q.fase === faseSel && (nivel === "misto" || q.nivel === nivel)).length}{" "}
-                      questões (você pediu {qtdTotal}).
+                      Banco das fases marcadas: {bancoAvaliacao.length} questões (você pediu{" "}
+                      {qtdTotal}).
                     </p>
                   )}
                 </div>
+                {!podeGerar && (
+                  <p className="text-sm font-medium text-[var(--warn)]">
+                    Marque pelo menos uma fase, um nível e uma fonte para gerar.
+                  </p>
+                )}
                 <div className="flex flex-wrap gap-2">
-                  <button type="button" className={btnPrimary} onClick={() => gerarAvaliacao(false)}>
-                    Gerar avaliação da fase {faseSel}
+                  <button
+                    type="button"
+                    className={btnPrimary}
+                    disabled={!podeGerar}
+                    onClick={() => gerarAvaliacao(false)}
+                  >
+                    Gerar avaliação
                   </button>
                   {selecionadas.length > 0 && (
-                    <button type="button" className={btnGhost} onClick={() => gerarAvaliacao(true)}>
+                    <button
+                      type="button"
+                      className={btnGhost}
+                      disabled={!podeGerar}
+                      onClick={() => gerarAvaliacao(true)}
+                    >
                       Regenerar (novos sorteios)
                     </button>
                   )}
                 </div>
                 <details className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
                   <summary className="cursor-pointer font-semibold">
-                    Cobertura de moldes da fase {faseSel}
+                    Cobertura de moldes das fases marcadas
                   </summary>
-                  <ul className="mt-2 space-y-1 text-sm">
-                    {(cobertura(topics).find((c) => c.fase === faseSel)?.itens ?? []).map((i) => (
-                      <li key={i.item} className="flex justify-between gap-2">
-                        <span>
-                          {i.item} {i.titulo}
-                        </span>
-                        <span className={i.moldes === 0 ? "font-bold text-[var(--warn)]" : "text-[var(--dim)]"}>
-                          {i.moldes === 0 ? "sem molde gerador" : `${i.moldes} ${i.moldes === 1 ? "molde" : "moldes"}`}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
+                  {fasesOrd.length === 0 ? (
+                    <p className="mt-2 text-sm text-[var(--dim)]">Nenhuma fase marcada.</p>
+                  ) : (
+                    fasesOrd.map((f) => (
+                      <div key={f} className="mt-3">
+                        <p className="text-xs font-bold tracking-wide text-[var(--dim)]">FASE {f}</p>
+                        <ul className="mt-1 space-y-1 text-sm">
+                          {(cobertura(topics).find((c) => c.fase === f)?.itens ?? []).map((i) => (
+                            <li key={i.item} className="flex justify-between gap-2">
+                              <span>
+                                {i.item} {i.titulo}
+                              </span>
+                              <span className={i.moldes === 0 ? "font-bold text-[var(--warn)]" : "text-[var(--dim)]"}>
+                                {i.moldes === 0 ? "sem molde gerador" : `${i.moldes} ${i.moldes === 1 ? "molde" : "moldes"}`}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))
+                  )}
                   <p className="mt-2 text-xs text-[var(--dim)]">
                     Todas as 16 fases e os 61 itens têm molde gerador. No bloco de hino ficam fora 6
                     hinos com divergência de leitura pendente (231, 233, 235, 248, 342 e 393) e a
